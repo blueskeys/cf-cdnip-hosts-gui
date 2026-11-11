@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=CF Hosts GUI
+GenericName=Cloudflare Preferred IP Manager
+Comment=Cloudflare 优选 IP 管理:cfst 测速 + hosts 区块化管理
+Comment[en]=Cloudflare preferred-IP manager: cfst speedtest + hosts block management
+Exec=cf-hosts-gui
+Icon=cf-hosts-gui
+Terminal=false
+Categories=Network;
+StartupWMClass=cf-hosts-gui
+StartupNotify=true

@@ -119,6 +119,106 @@ pub fn checks() -> Vec<(&'static str, bool)> {
             && effective_ip("1.1.1.1 d.top\n", "e.top").is_none(),
     ));
 
+    // --- 8. 程序图标:多尺寸原生绘制(圆角外透明)+ PNG 编码(desktop 图标用) ---
+    {
+        let rgba = crate::app::icon_rgba(64);
+        let mid = (32 * 64 + 32) * 4;
+        v.push((
+            "图标绘制(64px 圆角透明/中心不透明)",
+            rgba.len() == 64 * 64 * 4
+                && rgba[3] == 0 // 左上角在圆角外 → 透明
+                && rgba[mid + 3] == 255 // 中心不透明(闪电白或底色绿)
+                && (rgba[mid..mid + 4] == [255, 255, 255, 255]
+                    || rgba[mid..mid + 4] == [0x22, 0xC5, 0x5E, 255]),
+        ));
+        let small = crate::app::icon_rgba(16);
+        v.push((
+            "图标多尺寸缩放(16px)",
+            small.len() == 16 * 16 * 4
+                && small[3] == 0
+                && small[(15 * 16 + 15) * 4 + 3] == 0,
+        ));
+        let png = crate::app::png_encode_rgba(64, 64, &rgba);
+        v.push((
+            "PNG 编码(签名 + IHDR 尺寸)",
+            png.len() > 100
+                && png[..8] == [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]
+                && png[12..16] == *b"IHDR"
+                && png[16..20] == 64u32.to_be_bytes()
+                && png[20..24] == 64u32.to_be_bytes(),
+        ));
+    }
+
+    // --- 9. 关窗进托盘决策:配置 × 托盘可用性 × 托盘退出 ---
+    {
+        use crate::tray::should_hide_on_close as f;
+        v.push((
+            "关窗进托盘决策(组合逻辑)",
+            f(true, true, false) // 开启 + 托盘在位 + 非托盘退出 → 隐藏
+                && !f(false, true, false) // 配置关闭 → 直接退出
+                && !f(true, false, false) // 无托盘宿主(GNOME 无扩展)→ 直接退出
+                && !f(true, true, true), // 托盘菜单「退出」→ 放行退出
+        ));
+    }
+
+    // --- 10. 测速引擎更新辅助:版本解析 / 比较 / 资源名 / 安装回环 ---
+    {
+        use crate::cfst_update as u;
+        v.push((
+            "引擎版本解析(cfst -v 首行)",
+            u::parse_version_line("v2.3.5").as_deref() == Some("2.3.5")
+                && u::parse_version_line("cfst version v2.4.0").as_deref() == Some("2.4.0")
+                && u::parse_version_line("检查版本更新中...").is_none(),
+        ));
+        v.push((
+            "引擎版本比较(数值逐段)",
+            u::version_cmp("2.3.5", "2.3.10") == std::cmp::Ordering::Less
+                && u::version_cmp("2.4", "2.3.9") == std::cmp::Ordering::Greater
+                && u::version_cmp("2.3", "2.3.0") == std::cmp::Ordering::Equal,
+        ));
+        v.push(("引擎资源名(当前平台)", u::asset_name().is_some()));
+
+        // 安装回环:临时目录里造一个假引擎包 → install_from → 内容与权限落位
+        let tmp = std::env::temp_dir().join(format!("cfst-selftest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let src = tmp.join("src");
+        let dst = tmp.join("dst");
+        let ok = (|| -> Option<bool> {
+            std::fs::create_dir_all(&src).ok()?;
+            std::fs::create_dir_all(&dst).ok()?;
+            std::fs::write(src.join("ip.txt"), b"1.2.3.4\n").ok()?;
+            std::fs::write(src.join(u::cfst_file_name()), b"#!/bin/sh\n").ok()?;
+            u::install_from(&src, &dst).ok()?;
+            let exe = dst.join(u::cfst_file_name());
+            let same = std::fs::read(dst.join("ip.txt")).ok()? == b"1.2.3.4\n".to_vec();
+            #[cfg(unix)]
+            let exe_ok = {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::metadata(&exe)
+                    .map(|m| m.permissions().mode() & 0o755 == 0o755)
+                    .unwrap_or(false)
+            };
+            #[cfg(not(unix))]
+            let exe_ok = exe.is_file();
+            Some(same && exe_ok)
+        })()
+        .unwrap_or(false);
+        let _ = std::fs::remove_dir_all(&tmp);
+        v.push(("引擎安装回环(临时目录)", ok));
+    }
+
+    // --- 内置定时器判定(调度线程用;不依赖窗口重绘) ---
+    {
+        // 从未执行(last=0)→ 启用后首轮必触发;未到间隔 → 不触发;超间隔 → 触发;
+        // 间隔下限钳制(0 分钟按 1 分钟算)
+        let ok = crate::app::sched_due(0, 1000, 30)
+            && !crate::app::sched_due(1000 - 60 * 29, 1000, 30)
+            && crate::app::sched_due(1000 - 60 * 30, 1000, 30)
+            && crate::app::sched_due(1000 - 60, 1000, 0)
+            && !crate::app::sched_due(1000 - 59, 1000, 0);
+        v.push(("内置定时器到点判定(sched_due)", ok));
+    }
+
     v
 }
 

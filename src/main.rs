@@ -1,18 +1,19 @@
-//! cf-hosts-gui 入口:三种模式
-//!   GUI(默认)/ `--auto` 无头定时模式 / `--write-hosts|--install-task|--remove-task` 提权 helper
-//! 另有 `--selftest` 核心逻辑自检(不触碰系统文件)。
+//! cf-hosts-gui 入口:四种模式
+//!   GUI(默认)/ `--auto` 无头定时模式 / `--write-hosts` 提权 helper / `--selftest` 自检
+//! 另有 `--gen-icons <dir>` 生成 hicolor PNG 图标、`--update-cfst` 引擎更新提权 helper
+//! (均不启动 GUI)。
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
 mod cfapi;
+mod cfst_update;
 mod config;
 mod hosts;
 mod logger;
 mod privilege;
 mod selftest;
 mod speedtest;
-#[cfg(windows)]
 mod tray;
 
 use config::{Config, LastRun};
@@ -25,9 +26,35 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str).unwrap_or("") {
         "--write-hosts" => helper_with_outcome(args.get(2), helper_write_hosts),
+        "--update-cfst" => update_cfst_helper(args.get(2), args.get(3)),
         "--auto" => run_auto(),
         "--selftest" => selftest::run(),
+        "--gen-icons" => gen_icons(args.get(2)),
         _ => app::run_gui(),
+    }
+}
+
+// ---------- --gen-icons:生成 hicolor 多尺寸 PNG(由 icon_rgba 按尺寸原生绘制) ----------
+
+/// 生成 16/22/32/48/64/128/256 七档 PNG,输出为 `<dir>/cf-hosts-gui-<size>.png`。
+/// 打包脚本负责搬进 /usr/share/icons/hicolor/<size>/apps/cf-hosts-gui.png。
+fn gen_icons(dir: Option<&String>) {
+    let Some(dir) = dir else {
+        eprintln!("用法: cf-hosts-gui --gen-icons <输出目录>");
+        std::process::exit(2);
+    };
+    if let Err(e) = std::fs::create_dir_all(dir) {
+        eprintln!("创建目录失败 {dir}: {e}");
+        std::process::exit(2);
+    }
+    for &size in &[16u32, 22, 32, 48, 64, 128, 256] {
+        let png = app::png_encode_rgba(size, size, &app::icon_rgba(size));
+        let path = Path::new(dir).join(format!("cf-hosts-gui-{size}.png"));
+        if let Err(e) = std::fs::write(&path, &png) {
+            eprintln!("写入 {} 失败: {e}", path.display());
+            std::process::exit(2);
+        }
+        println!("已生成 {} ({} 字节)", path.display(), png.len());
     }
 }
 
@@ -186,6 +213,29 @@ fn helper_write_hosts(job_path: Option<&String>) -> WriteOutcome {
         None => return WriteOutcome::fail("job 文件解析失败"),
     };
     hosts::apply_job(&job)
+}
+
+/// `--update-cfst <解包目录> <目标目录>`:把新引擎(cfst + ip.txt)安装到目标目录。
+/// 由 privilege::elevate_update_cfst 提权拉起(pkexec/runas),仅打印结果并退出。
+fn update_cfst_helper(src: Option<&String>, target: Option<&String>) {
+    let (Some(src), Some(target)) = (src, target) else {
+        eprintln!("用法: cf-hosts-gui --update-cfst <解包目录> <目标目录>");
+        std::process::exit(2);
+    };
+    if !privilege::is_elevated() {
+        eprintln!("[helper] 未以管理员/root 运行");
+        std::process::exit(4);
+    }
+    match cfst_update::install_from(Path::new(src), Path::new(target)) {
+        Ok(()) => {
+            println!("[helper] OK 引擎已安装到 {target}");
+            std::process::exit(0);
+        }
+        Err(e) => {
+            eprintln!("[helper] FAIL {e}");
+            std::process::exit(1);
+        }
+    }
 }
 
 

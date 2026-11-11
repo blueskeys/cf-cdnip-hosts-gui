@@ -78,3 +78,54 @@ pub fn elevate_write_hosts(job: &WriteJob) -> Result<WriteOutcome, String> {
     let json = serde_json::to_string(job).map_err(|e| e.to_string())?;
     elevate("--write-hosts", json)
 }
+
+/// 提权安装新测速引擎(阻塞直至 helper 退出):
+/// Linux 优先 pkexec(桌面弹出图形授权框;runas 在此只是裸 sudo,GUI 下无 tty
+/// 输不了密码),无 pkexec 再回退 runas;Windows 走 runas(UAC 弹窗)。
+/// helper 实际动作见 main::update_cfst_helper(`--update-cfst <解包目录> <目标目录>`)。
+pub fn elevate_update_cfst(src_dir: &Path, target_dir: &Path) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("获取自身路径失败: {e}"))?;
+    #[cfg(not(windows))]
+    if has_prog("pkexec") {
+        let status = std::process::Command::new("pkexec")
+            .arg(&exe)
+            .arg("--update-cfst")
+            .arg(src_dir)
+            .arg(target_dir)
+            .status()
+            .map_err(|e| format!("pkexec 启动失败: {e}"))?;
+        return finish_status(status);
+    }
+    let status = runas::Command::new(&exe)
+        .arg("--update-cfst")
+        .arg(src_dir)
+        .arg(target_dir)
+        .status()
+        .map_err(|e| {
+            if e.raw_os_error() == Some(1223) {
+                "已取消授权".to_string()
+            } else {
+                format!("提权启动失败: {e}(GUI 下 sudo 无终端输密码,需 pkexec 或已缓存凭据)")
+            }
+        })?;
+    finish_status(status)
+}
+
+fn finish_status(status: std::process::ExitStatus) -> Result<(), String> {
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "提权 helper 异常退出(exit={})",
+            status.code().unwrap_or(-1)
+        ))
+    }
+}
+
+/// PATH 中是否存在可执行文件(避免为此引入 which 依赖)
+#[cfg(not(windows))]
+fn has_prog(name: &str) -> bool {
+    std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).any(|d| d.join(name).is_file()))
+        .unwrap_or(false)
+}

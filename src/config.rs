@@ -119,9 +119,16 @@ pub struct Config {
     /// UI 主题:深色(默认)/浅色
     #[serde(default = "default_dark_mode")]
     pub dark_mode: bool,
+    /// 关闭窗口时最小化到系统托盘(而非退出);托盘不可用时自动回退为直接退出
+    #[serde(default = "default_close_to_tray")]
+    pub close_to_tray: bool,
     /// Cloudflare DNS 动态发布(默认关闭)
     #[serde(default)]
     pub cf_dns: CfDnsConfig,
+}
+
+fn default_close_to_tray() -> bool {
+    true
 }
 
 fn default_dark_mode() -> bool {
@@ -138,6 +145,7 @@ impl Default for Config {
             speedtest: SpeedtestConfig::default(),
             last_run: LastRun::default(),
             dark_mode: true,
+            close_to_tray: true,
             cf_dns: CfDnsConfig::default(),
         }
     }

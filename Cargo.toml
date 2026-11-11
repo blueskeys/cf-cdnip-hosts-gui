@@ -1,6 +1,6 @@
 [package]
 name = "cf-hosts-gui"
-version = "0.3.1"
+version = "0.5.5"
 edition = "2021"
 description = "Cloudflare 优选 IP 管理工具:cfst 测速 + hosts 区块化管理 (egui)"
 
@@ -13,10 +13,29 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 runas = "1"
 ureq = { version = "2", features = ["json"] }
 
+# 系统托盘(关窗后台运行)三平台通用:
+#   Windows 原生 / macOS NSStatusItem / Linux 走 ksni(纯 Rust D-Bus,无 GTK/libappindicator 依赖)
+tray-icon = { version = "0.26", default-features = false, features = ["ksni"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# 仅为拿 EventLoopBuilderExtX11 trait:Wayland 会话下经 eframe 的
+# event_loop_builder 钩子强制 X11/XWayland 后端,「关窗进托盘」才能完全隐藏
+# 窗口。版本与 eframe 依赖图中的 winit 统一为同一实例,不引入重复编译。
+winit = "0.29"
+# 托盘「显示主窗口」唤回被 WM 最小化的窗口:发带真实时间戳的
+# _NET_ACTIVE_WINDOW 激活消息(mutter 拒绝 timestamp=0 的请求,而 winit 只发 0)。
+# 版本与 winit 依赖图中的 x11rb 统一为同一实例,不引入重复编译。
+x11rb = "0.13"
+# 测速引擎在线更新:解包 cfst 官方 linux 归档(.tar.gz)
+flate2 = "1"
+tar = "0.4"
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+# 测速引擎在线更新:解包 cfst 官方 windows/macos 归档(.zip,deflate 纯 Rust)
+zip = { version = "2.2", default-features = false, features = ["deflate"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Memory", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
-# 系统托盘(关窗后台运行);仅 Windows,Linux/macOS 保持关窗即退出
-tray-icon = "0.14"
 
 [build-dependencies]
 winresource = "0.1"

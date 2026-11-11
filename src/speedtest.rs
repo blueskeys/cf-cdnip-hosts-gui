@@ -64,6 +64,9 @@ pub fn resolve_cfst(cfg: &Config) -> Option<PathBuf> {
         if let Some(dir) = exe.parent() {
             candidates.push(dir.join("bin").join(CFST_NAME));
             candidates.push(dir.join(CFST_NAME));
+            // deb / install.sh 安装布局:<exe_dir>/../share/cf-hosts-gui/bin
+            // (系统级 /usr/share/cf-hosts-gui/bin,用户级 ~/.local/share/cf-hosts-gui/bin)
+            candidates.push(dir.join("../share/cf-hosts-gui/bin").join(CFST_NAME));
             for anc in dir.ancestors().skip(1).take(4) {
                 candidates.push(anc.join("cfst_windows_amd64").join(CFST_NAME));
             }
@@ -87,6 +90,8 @@ pub fn resolve_ip_file(cfg: &Config) -> Option<PathBuf> {
         if let Some(dir) = exe.parent() {
             candidates.push(dir.join("bin").join(name));
             candidates.push(dir.join(name));
+            // 同上:安装布局 share 目录
+            candidates.push(dir.join("../share/cf-hosts-gui/bin").join(name));
             for anc in dir.ancestors().skip(1).take(4) {
                 candidates.push(anc.join("cfst_windows_amd64").join(name));
             }
@@ -342,7 +347,7 @@ fn parse_progress(s: &str) -> Option<(u32, u32, String)> {
 }
 
 #[cfg(windows)]
-fn kill_tree(pid: u32) {
+pub(crate) fn kill_tree(pid: u32) {
     use std::os::windows::process::CommandExt;
     let _ = Command::new("taskkill")
         .args(["/T", "/F", "/PID", &pid.to_string()])
@@ -353,7 +358,7 @@ fn kill_tree(pid: u32) {
 }
 
 #[cfg(not(windows))]
-fn kill_tree(pid: u32) {
+pub(crate) fn kill_tree(pid: u32) {
     let _ = Command::new("pkill")
         .args(["-TERM", "-P", &pid.to_string()])
         .stdout(Stdio::null())

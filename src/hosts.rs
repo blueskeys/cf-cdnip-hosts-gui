@@ -41,6 +41,8 @@ pub fn run_hidden(prog: &str, args: &[&str]) -> std::io::Result<Output> {
         .creation_flags(0x0800_0000)
         .output()
 }
+// 调用点均在 cfg(windows) 分支,非 Windows 下仅保留实现
+#[cfg_attr(not(windows), allow(dead_code))]
 #[cfg(not(windows))]
 pub fn run_hidden(prog: &str, args: &[&str]) -> std::io::Result<Output> {
     Command::new(prog).args(args).output()
