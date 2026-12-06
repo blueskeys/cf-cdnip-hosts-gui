@@ -145,13 +145,20 @@ fn parse_local_version<I: Iterator<Item = String>>(lines: I) -> Option<String> {
 /// 两路输出都要读(实测 v2.3.x 间行为不一致):裸版本行 v2.3.4 走 stdout、
 /// v2.3.5 走 stderr;stdout 上还有自检文案(远端最新版,须跳过)。
 pub fn query_version(cfst: &Path) -> Option<String> {
-    let mut child = Command::new(cfst)
-        .arg("-v")
+    let mut cmd = Command::new(cfst);
+    cmd.arg("-v")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .ok()?;
+        .stderr(Stdio::piped());
+    // cfst 是控制台程序:GUI(窗口子系统)进程拉起时必须 CREATE_NO_WINDOW,
+    // 否则 Windows 会给子进程新建可见控制台窗口(启动时的版本探测必现,
+    // 与 speedtest::run_once 同一处理)
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let mut child = cmd.spawn().ok()?;
     let pid = child.id();
     let done = Arc::new(AtomicBool::new(false));
     {
