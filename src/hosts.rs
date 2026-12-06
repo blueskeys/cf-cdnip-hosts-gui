@@ -28,7 +28,10 @@ pub fn flush_dns() -> std::io::Result<()> {
 #[cfg(not(windows))]
 pub fn flush_dns() -> std::io::Result<()> {
     let _ = Command::new("dscacheutil").arg("-flushcache").status();
-    let _ = Command::new("killall").arg("-HUP").arg("mDNSResponder").status();
+    let _ = Command::new("killall")
+        .arg("-HUP")
+        .arg("mDNSResponder")
+        .status();
     Ok(())
 }
 
@@ -86,7 +89,11 @@ pub struct WriteOutcome {
 
 impl WriteOutcome {
     pub fn fail(msg: impl Into<String>) -> WriteOutcome {
-        WriteOutcome { ok: false, message: msg.into(), diff: vec![] }
+        WriteOutcome {
+            ok: false,
+            message: msg.into(),
+            diff: vec![],
+        }
     }
 }
 
@@ -110,11 +117,11 @@ pub fn build_plan(current: &str, job: &WriteJob) -> HostsPlan {
 
     // 1) 注释掉区块外与管理域名冲突的行(如此前手工加的 hosts 记录)
     let (begin, end) = locate_block(&lines);
-    for i in 0..lines.len() {
+    for (i, line) in lines.iter_mut().enumerate() {
         if inside(i, begin, end) {
             continue;
         }
-        let t = lines[i].trim().to_string();
+        let t = line.trim().to_string();
         if t.is_empty() || t.starts_with('#') {
             continue;
         }
@@ -124,7 +131,7 @@ pub fn build_plan(current: &str, job: &WriteJob) -> HostsPlan {
         };
         if domains.iter().any(|d| d.eq_ignore_ascii_case(dom)) {
             diff.push(format!("注释区块外冲突行: {t}"));
-            lines[i] = format!("# {t}  # [cf-hosts-gui] 已由管理区块接管");
+            *line = format!("# {t}  # [cf-hosts-gui] 已由管理区块接管");
         }
     }
 
@@ -172,7 +179,10 @@ pub fn build_plan(current: &str, job: &WriteJob) -> HostsPlan {
         }
     }
     while new_lines.len() > 1
-        && new_lines.last().map(|l| l.trim().is_empty()).unwrap_or(false)
+        && new_lines
+            .last()
+            .map(|l| l.trim().is_empty())
+            .unwrap_or(false)
     {
         new_lines.pop();
     }
@@ -180,7 +190,11 @@ pub fn build_plan(current: &str, job: &WriteJob) -> HostsPlan {
 
     let new_content = new_lines.join(nl);
     let changed = new_content != normalize(current, nl);
-    HostsPlan { new_content, changed, diff }
+    HostsPlan {
+        new_content,
+        changed,
+        diff,
+    }
 }
 
 /// 与 build_plan 相同的规范化(判断"内容是否真的变化")
@@ -273,7 +287,11 @@ fn apply_job_inner(path: &Path, job: &WriteJob) -> WriteOutcome {
     };
     let plan = build_plan(&current, job);
     if !plan.changed {
-        return WriteOutcome { ok: true, message: "hosts 无需变更".into(), diff: plan.diff };
+        return WriteOutcome {
+            ok: true,
+            message: "hosts 无需变更".into(),
+            diff: plan.diff,
+        };
     }
 
     // 备份:etc 目录一份 + 数据目录按时间戳一份

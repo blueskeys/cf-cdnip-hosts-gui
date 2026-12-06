@@ -39,7 +39,7 @@ Cloudflare 优选 IP 管理工具(Rust + egui):调用 [XIU2/CloudflareSpeedTest]
 sudo apt install ./cf-hosts-gui-linux-x64.deb    # 或 arm64
 ```
 
-自动安装:二进制 `/usr/bin/cf-hosts-gui`、cfst 引擎 `/usr/share/cf-hosts-gui/bin/`(x64 包附带)、
+自动安装:二进制 `/usr/bin/cf-hosts-gui`、cfst 引擎 `/usr/share/cf-hosts-gui/bin/`(x64/arm64 包均附带)、
 桌面入口与多尺寸图标(`.desktop` + hicolor,任务栏/程序坞显示应用图标必需,`StartupWMClass=cf-hosts-gui`)。
 
 ### 方式二:tar.gz + install.sh(用户级,免 sudo)

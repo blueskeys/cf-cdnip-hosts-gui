@@ -1,6 +1,6 @@
 # Design System Master File
 
-> **LOGIC:** When building a specific page, first check `design-system/pages/[page-name].md`.
+> **LOGIC:** When building a specific page, first check `design-system/cf-hosts-gui/pages/[page-name].md`.
 > If that file exists, its rules **override** this Master file.
 > If not, strictly follow the rules below.
 
@@ -8,7 +8,7 @@
 
 **Project:** CF Hosts GUI
 **Generated:** 2026-11-01 10:45:16
-**Category:** Smart Home/IoT Dashboard
+**Category:** Network Tool / Dashboard
 **Design Dials:** Variance 4/10 (Balanced / Modern) | Motion 3/10 (Subtle) | Density 8/10 (Dense / Dashboard)
 
 ---

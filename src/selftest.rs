@@ -2,7 +2,9 @@
 //! 同一套检查同时以 `cargo test` 单元测试形式运行。
 
 use crate::config::app_dir;
-use crate::hosts::{build_plan, effective_ip, HostsEntry, WriteJob, WriteMode, MARK_BEGIN, MARK_END};
+use crate::hosts::{
+    build_plan, effective_ip, HostsEntry, WriteJob, WriteMode, MARK_BEGIN, MARK_END,
+};
 use crate::speedtest::parse_csv;
 
 fn job_replace(entries: Vec<(&str, &str)>, meta: &str) -> WriteJob {
@@ -10,7 +12,10 @@ fn job_replace(entries: Vec<(&str, &str)>, meta: &str) -> WriteJob {
         mode: WriteMode::Replace,
         entries: entries
             .into_iter()
-            .map(|(ip, domain)| HostsEntry { ip: ip.into(), domain: domain.into() })
+            .map(|(ip, domain)| HostsEntry {
+                ip: ip.into(),
+                domain: domain.into(),
+            })
             .collect(),
         meta: meta.into(),
     }
@@ -24,12 +29,11 @@ pub fn checks() -> Vec<(&'static str, bool)> {
     let cand = crate::cfapi::zone_candidates("a.b.example.com");
     v.push((
         "zone 候选序列(去最左标签)",
-        cand
-            == vec![
-                "a.b.example.com".to_string(),
-                "b.example.com".to_string(),
-                "example.com".to_string(),
-            ],
+        cand == vec![
+            "a.b.example.com".to_string(),
+            "b.example.com".to_string(),
+            "example.com".to_string(),
+        ],
     ));
 
     // --- 1. CSV 解析(UTF-8 BOM + 7 列 + -dd 5 列格式) ---
@@ -54,7 +58,10 @@ pub fn checks() -> Vec<(&'static str, bool)> {
 
     // --- 2. 首次写入:无区块 → 追加;区块外冲突行被注释 ---
     let cur1 = "127.0.0.1 localhost\n10.0.0.1 other.example\n104.26.15.102 cc.x.top\n";
-    let plan = build_plan(cur1, &job_replace(vec![("1.2.3.4", "cc.x.top")], "selftest"));
+    let plan = build_plan(
+        cur1,
+        &job_replace(vec![("1.2.3.4", "cc.x.top")], "selftest"),
+    );
     let lines: Vec<&str> = plan.new_content.lines().collect();
     v.push((
         "首次写入生成区块",
@@ -65,7 +72,9 @@ pub fn checks() -> Vec<(&'static str, bool)> {
     ));
     v.push((
         "区块外冲突行被注释",
-        lines.iter().any(|l| l.trim().starts_with("# 104.26.15.102 cc.x.top"))
+        lines
+            .iter()
+            .any(|l| l.trim().starts_with("# 104.26.15.102 cc.x.top"))
             && !lines.iter().any(|l| l.trim() == "104.26.15.102 cc.x.top")
             && lines.iter().any(|l| l.trim() == "10.0.0.1 other.example"), // 无关行不动
     ));
@@ -76,7 +85,10 @@ pub fn checks() -> Vec<(&'static str, bool)> {
                 # updated: 2026-10-31 21:00 (best: 9.9.9.9 90ms 20.0MB/s HKG)\n\
                 9.9.9.9 cc.x.top\n\
                 # --- cf-hosts-gui END ---\n";
-    let plan2 = build_plan(cur2, &job_replace(vec![("1.2.3.4", "cc.x.top")], "selftest"));
+    let plan2 = build_plan(
+        cur2,
+        &job_replace(vec![("1.2.3.4", "cc.x.top")], "selftest"),
+    );
     let l2: Vec<&str> = plan2.new_content.lines().collect();
     v.push((
         "已有区块原地替换",
@@ -88,13 +100,20 @@ pub fn checks() -> Vec<(&'static str, bool)> {
     ));
 
     // --- 4. 幂等:相同内容再次写入 → changed == false ---
-    let plan3 = build_plan(&plan2.new_content, &job_replace(vec![("1.2.3.4", "cc.x.top")], "selftest"));
+    let plan3 = build_plan(
+        &plan2.new_content,
+        &job_replace(vec![("1.2.3.4", "cc.x.top")], "selftest"),
+    );
     v.push(("幂等写入(无变更)", !plan3.changed));
 
     // --- 5. 还原:RemoveAll 移除区块,无关内容保留 ---
     let plan4 = build_plan(
         &plan2.new_content,
-        &WriteJob { mode: WriteMode::RemoveAll, entries: vec![], meta: String::new() },
+        &WriteJob {
+            mode: WriteMode::RemoveAll,
+            entries: vec![],
+            meta: String::new(),
+        },
     );
     v.push((
         "RemoveAll 还原",
@@ -108,7 +127,11 @@ pub fn checks() -> Vec<(&'static str, bool)> {
     // --- 6. 无区块时 RemoveAll → 无变更 ---
     let plan5 = build_plan(
         "127.0.0.1 localhost\n",
-        &WriteJob { mode: WriteMode::RemoveAll, entries: vec![], meta: String::new() },
+        &WriteJob {
+            mode: WriteMode::RemoveAll,
+            entries: vec![],
+            meta: String::new(),
+        },
     );
     v.push(("无区块时还原为空操作", !plan5.changed));
 
@@ -134,9 +157,7 @@ pub fn checks() -> Vec<(&'static str, bool)> {
         let small = crate::app::icon_rgba(16);
         v.push((
             "图标多尺寸缩放(16px)",
-            small.len() == 16 * 16 * 4
-                && small[3] == 0
-                && small[(15 * 16 + 15) * 4 + 3] == 0,
+            small.len() == 16 * 16 * 4 && small[3] == 0 && small[(15 * 16 + 15) * 4 + 3] == 0,
         ));
         let png = crate::app::png_encode_rgba(64, 64, &rgba);
         v.push((
@@ -228,7 +249,11 @@ pub fn run() {
     let mut report = String::from("cf-hosts-gui selftest\n====================\n");
     let mut fail = 0;
     for (name, ok) in &results {
-        report.push_str(&format!("[{}] {}\n", if *ok { "PASS" } else { "FAIL" }, name));
+        report.push_str(&format!(
+            "[{}] {}\n",
+            if *ok { "PASS" } else { "FAIL" },
+            name
+        ));
         if !ok {
             fail += 1;
         }

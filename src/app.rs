@@ -3,6 +3,7 @@
 //!   - 矢量单线图标(16px/1.6px 描边,同族),替代 emoji 图标
 //!   - 卡片化布局 + 8px 间距节奏 + 统一字号阶梯(13/14/15/18/20,YaHei UI 子集)
 //!   - 概览(两行)→ 动作条(按钮+动画进度)→ 胶囊导航 → 页面卡片
+//!
 //! 测速与 hosts 写入都在后台线程执行,经 mpsc 事件驱动 UI 重绘,不阻塞界面。
 
 use crate::config::{Config, DomainEntry};
@@ -95,11 +96,7 @@ fn palette(dark: bool) -> Palette {
 /// 两色线性混合(用于选中态底色、胶囊底色)
 fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let f = |x: u8, y: u8| -> u8 { (x as f32 * (1.0 - t) + y as f32 * t).round() as u8 };
-    Color32::from_rgb(
-        f(a.r(), b.r()),
-        f(a.g(), b.g()),
-        f(a.b(), b.b()),
-    )
+    Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
 }
 
 /// 后台线程 → UI 的事件
@@ -176,7 +173,7 @@ fn spawn_scheduler(log: Logger, tx: Sender<AppEvent>) {
         let sig = SCHED_SIG
             .get_or_init(|| Mutex::new(None))
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .clone();
         let Some(sig) = sig else { continue };
         if !sig.enabled || sig.cfg.domains.is_empty() {
@@ -249,12 +246,15 @@ fn spawn_auto_chain(cfg: Config, log: Logger, tx: Sender<AppEvent>) {
             if entries.is_empty() {
                 log.warn("域名列表为空,跳过 hosts 写入");
             } else {
-                let job =
-                    WriteJob { mode: WriteMode::Replace, entries, meta: meta_line(&best) };
+                let job = WriteJob {
+                    mode: WriteMode::Replace,
+                    entries,
+                    meta: meta_line(&best),
+                };
                 let outcome = if privilege::is_elevated() {
                     crate::hosts::apply_job(&job)
                 } else {
-                    privilege::elevate_write_hosts(&job).unwrap_or_else(|e| WriteOutcome::fail(e))
+                    privilege::elevate_write_hosts(&job).unwrap_or_else(WriteOutcome::fail)
                 };
                 if outcome.ok {
                     for d in &outcome.diff {
@@ -307,7 +307,14 @@ fn spawn_auto_chain(cfg: Config, log: Logger, tx: Sender<AppEvent>) {
             }
         }
         JOB_BUSY.store(false, Ordering::SeqCst);
-        let _ = tx.send(AppEvent::AutoDone { results, write, dns, zone_cached, dns_ip, last_run });
+        let _ = tx.send(AppEvent::AutoDone {
+            results,
+            write,
+            dns,
+            zone_cached,
+            dns_ip,
+            last_run,
+        });
         // 唤醒 UI 同步状态(X11/Windows 有效;原生 Wayland 最小化时无害,
         // 状态同步顺延到窗口恢复后的第一帧)
         if let Some(c) = crate::tray::ctx_opt() {
@@ -327,7 +334,10 @@ enum EngineState {
     /// 有新版本可更新
     Available(crate::cfst_update::RemoteRelease),
     /// 下载中(已收到字节 / 总字节,未知 = 0)
-    Downloading { got: u64, total: u64 },
+    Downloading {
+        got: u64,
+        total: u64,
+    },
     /// 安装中(可能等待用户在授权框输入密码)
     Installing,
     /// 检查/更新失败信息
@@ -358,7 +368,9 @@ fn parse_local_dt(s: &str) -> Option<chrono::DateTime<chrono::Local>> {
 
 /// UI 收集的待执行动作(点击后在面板闭包外统一处理,避开借用冲突)
 enum Act {
-    StartTest { auto_apply: bool },
+    StartTest {
+        auto_apply: bool,
+    },
     ApplyNow,
     RestoreAll,
     AddDomain,
@@ -432,7 +444,8 @@ pub struct CfApp {
     cfst_found: Option<String>,
     ip_found: Option<String>,
     /// 内置定时器:上次自动执行时刻(chrono 本地时间,跨重启从 last_run.at 恢复)
-    last_auto_at: Option<chrono::DateTime<chrono::Local>>,    /// 设置页的 cfst 路径编辑镜像(空 = 自动探测)
+    last_auto_at: Option<chrono::DateTime<chrono::Local>>,
+    /// 设置页的 cfst 路径编辑镜像(空 = 自动探测)
     ui_cfst_path: String,
     /// 设置页的 Cloudflare API Token 编辑镜像(密码框;空 = 未配置)
     ui_cf_token: String,
@@ -468,10 +481,13 @@ impl CfApp {
             if !v.is_empty() {
                 v.truncate(cfg.speedtest.result_count.max(1) as usize);
                 restored = v.len();
-                let at = std::fs::metadata(&csv).ok().and_then(|m| m.modified().ok()).map(|t| {
-                    let dt: chrono::DateTime<chrono::Local> = t.into();
-                    dt.format("%Y-%m-%d %H:%M").to_string()
-                });
+                let at = std::fs::metadata(&csv)
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .map(|t| {
+                        let dt: chrono::DateTime<chrono::Local> = t.into();
+                        dt.format("%Y-%m-%d %H:%M").to_string()
+                    });
                 let best = v[0].clone();
                 cfg.last_run = crate::config::LastRun {
                     best_ip: Some(best.ip.clone()),
@@ -489,16 +505,17 @@ impl CfApp {
         // 内置定时器:以上次成功运行时间为基准恢复周期(重启不重置)
         let last_auto_at = cfg.last_run.at.as_deref().and_then(parse_local_dt);
         // 「当前记录」优先用本地保存的上次发布 IP,无需启动就查 API
-        let cf_record = cfg.cf_dns.last_ip.clone().map_or(
-            CfRecordView::Unknown,
-            |ip| {
+        let cf_record = cfg
+            .cf_dns
+            .last_ip
+            .clone()
+            .map_or(CfRecordView::Unknown, |ip| {
                 CfRecordView::Live(crate::cfapi::CfRecord {
                     ip,
                     proxied: false,
                     updated: cfg.cf_dns.last_at.clone().unwrap_or_default(),
                 })
-            },
-        );
+            });
         let mut app = Self {
             cfg,
             log: Logger::new(),
@@ -531,9 +548,8 @@ impl CfApp {
         app.refresh_hosts_status();
         app.log.info("CF Hosts GUI 启动");
         if app.cfg.schedule.enabled && app.cfg.domains.is_empty() {
-            app.log.warn(
-                "定时更新已启用,但域名列表为空,自动任务不会执行;请先在「域名」页添加域名",
-            );
+            app.log
+                .warn("定时更新已启用,但域名列表为空,自动任务不会执行;请先在「域名」页添加域名");
         }
         if restored > 0 {
             app.log.info(format!(
@@ -545,7 +561,9 @@ impl CfApp {
         if let Some(p) = speedtest::resolve_cfst(&app.cfg) {
             let tx = app.tx.clone();
             std::thread::spawn(move || {
-                let _ = tx.send(AppEvent::EngineLocalVer(crate::cfst_update::query_version(&p)));
+                let _ = tx.send(AppEvent::EngineLocalVer(crate::cfst_update::query_version(
+                    &p,
+                )));
             });
         }
         // 定时器基准:以上次成功运行时间恢复(重启不重置);启动后台调度线程
@@ -564,7 +582,12 @@ impl CfApp {
             .cfg
             .domains
             .iter()
-            .map(|d| (d.name.clone(), crate::hosts::effective_ip(&content, &d.name)))
+            .map(|d| {
+                (
+                    d.name.clone(),
+                    crate::hosts::effective_ip(&content, &d.name),
+                )
+            })
             .collect();
     }
 
@@ -577,14 +600,24 @@ impl CfApp {
                     self.stage.clone_from(&s);
                     self.log.info(format!("[cfst] {s}"));
                 }
-                AppEvent::Speedtest(SpeedtestEvent::Progress { phase, done, total, note }) => {
+                AppEvent::Speedtest(SpeedtestEvent::Progress {
+                    phase,
+                    done,
+                    total,
+                    note,
+                }) => {
                     if let Some(pr) = self.prog.as_mut() {
                         pr.phase = phase;
                         pr.done = done;
                         pr.total = total;
                         pr.note = note;
                     } else {
-                        self.prog = Some(ProgInfo { phase, done, total, note });
+                        self.prog = Some(ProgInfo {
+                            phase,
+                            done,
+                            total,
+                            note,
+                        });
                     }
                 }
                 AppEvent::Speedtest(SpeedtestEvent::Line(l)) => {
@@ -682,8 +715,11 @@ impl CfApp {
                 }
                 AppEvent::CfRecordFetched(r) => match r {
                     Ok(rec) => {
-                        self.cf_record =
-                            if let Some(rec) = rec { CfRecordView::Live(rec) } else { CfRecordView::Missing };
+                        self.cf_record = if let Some(rec) = rec {
+                            CfRecordView::Live(rec)
+                        } else {
+                            CfRecordView::Missing
+                        };
                     }
                     Err(e) => {
                         self.cf_record = CfRecordView::Failed(e.clone());
@@ -705,8 +741,7 @@ impl CfApp {
                             ));
                             self.engine_state = EngineState::Available(rel);
                         } else {
-                            self.log
-                                .info(format!("测速引擎已是最新({})", rel.tag));
+                            self.log.info(format!("测速引擎已是最新({})", rel.tag));
                             self.engine_state = EngineState::UpToDate(rel.tag);
                         }
                     }
@@ -748,7 +783,14 @@ impl CfApp {
                         }
                     }
                 }
-                AppEvent::AutoDone { results, write, dns, zone_cached, dns_ip, last_run } => {
+                AppEvent::AutoDone {
+                    results,
+                    write,
+                    dns,
+                    zone_cached,
+                    dns_ip,
+                    last_run,
+                } => {
                     // 定时链路结果同步(链路线程已写日志并持久化 cfg,这里补 UI 状态;
                     // 全部置位字段都是「链路实际发生过的动作」,缺席则不动对应状态)
                     let mut dirty = false;
@@ -808,7 +850,9 @@ impl CfApp {
             self.engine_state = EngineState::Failed("未找到 cfst,无法确定安装位置".into());
             return;
         };
-        let Some(target_dir) = std::path::Path::new(&cfst).parent().map(|d| d.to_path_buf())
+        let Some(target_dir) = std::path::Path::new(&cfst)
+            .parent()
+            .map(|d| d.to_path_buf())
         else {
             self.busy_end();
             self.engine_state = EngineState::Failed("cfst 路径异常,无法确定安装目录".into());
@@ -833,7 +877,9 @@ impl CfApp {
                 )
                 .ok_or("安装后无法探测 cfst 版本")?;
                 if ver_now != ver_expected {
-                    return Err(format!("安装校验失败(期望 v{ver_expected},实际 v{ver_now})"));
+                    return Err(format!(
+                        "安装校验失败(期望 v{ver_expected},实际 v{ver_now})"
+                    ));
                 }
                 Ok(ver_now)
             };
@@ -872,8 +918,11 @@ impl CfApp {
                 if self.busy_blocked() {
                     return;
                 }
-                let job =
-                    WriteJob { mode: WriteMode::RemoveAll, entries: vec![], meta: String::new() };
+                let job = WriteJob {
+                    mode: WriteMode::RemoveAll,
+                    entries: vec![],
+                    meta: String::new(),
+                };
                 self.log.info("请求还原:移除管理区块");
                 self.dispatch_write(ctx, job, "还原 hosts", DnsMode::Off);
             }
@@ -889,8 +938,14 @@ impl CfApp {
                 self.cfg.dark_mode = !self.cfg.dark_mode;
                 let _ = self.cfg.save();
                 apply_visuals(ctx, self.cfg.dark_mode);
-                self.log
-                    .info(format!("主题切换为{}", if self.cfg.dark_mode { "深色" } else { "浅色" }));
+                self.log.info(format!(
+                    "主题切换为{}",
+                    if self.cfg.dark_mode {
+                        "深色"
+                    } else {
+                        "浅色"
+                    }
+                ));
             }
             Act::AddDomain => {
                 let name = self.new_domain.trim().to_string();
@@ -898,7 +953,12 @@ impl CfApp {
                     self.status_msg = "域名格式不正确(应如 cc.example.com)".into();
                     return;
                 }
-                if self.cfg.domains.iter().any(|d| d.name.eq_ignore_ascii_case(&name)) {
+                if self
+                    .cfg
+                    .domains
+                    .iter()
+                    .any(|d| d.name.eq_ignore_ascii_case(&name))
+                {
                     self.status_msg = format!("域名已存在:{name}");
                     return;
                 }
@@ -937,8 +997,13 @@ impl CfApp {
             }
             Act::PinIpDns(i, ip) => {
                 let token = self.cfg.cf_dns.api_token.trim().to_string();
-                let domain =
-                    self.cfg.cf_dns.domain.trim().trim_end_matches('.').to_string();
+                let domain = self
+                    .cfg
+                    .cf_dns
+                    .domain
+                    .trim()
+                    .trim_end_matches('.')
+                    .to_string();
                 if token.is_empty() || domain.is_empty() {
                     self.status_msg =
                         "「更新DNS」需先在设置中配置 Cloudflare Token 与发布域名".into();
@@ -1001,8 +1066,13 @@ impl CfApp {
                 // 点「验证连接」即同步保存 Token,避免填了没保存、重启后丢失
                 self.sync_cf_token();
                 let token = self.ui_cf_token.trim().to_string();
-                let domain =
-                    self.cfg.cf_dns.domain.trim().trim_end_matches('.').to_string();
+                let domain = self
+                    .cfg
+                    .cf_dns
+                    .domain
+                    .trim()
+                    .trim_end_matches('.')
+                    .to_string();
                 if token.is_empty() || domain.is_empty() {
                     self.status_msg = "请先填写 Cloudflare API Token 与发布域名".into();
                     return;
@@ -1011,21 +1081,20 @@ impl CfApp {
                 let tx = self.tx.clone();
                 let ectx = ctx.clone();
                 std::thread::spawn(move || {
-                    let (zone, outcome) =
-                        match crate::cfapi::verify(&token)
-                            .and_then(|_| crate::cfapi::resolve_zone(&token, &domain))
-                        {
-                            Ok(z) => (
-                                Some(z),
-                                WriteOutcome {
-                                    ok: true,
-                                    message: "Cloudflare 连接正常:Token 有效,已定位发布域名所在 Zone"
-                                        .into(),
-                                    diff: vec![],
-                                },
-                            ),
-                            Err(e) => (None, WriteOutcome::fail(e)),
-                        };
+                    let (zone, outcome) = match crate::cfapi::verify(&token)
+                        .and_then(|_| crate::cfapi::resolve_zone(&token, &domain))
+                    {
+                        Ok(z) => (
+                            Some(z),
+                            WriteOutcome {
+                                ok: true,
+                                message: "Cloudflare 连接正常:Token 有效,已定位发布域名所在 Zone"
+                                    .into(),
+                                diff: vec![],
+                            },
+                        ),
+                        Err(e) => (None, WriteOutcome::fail(e)),
+                    };
                     // 验证连接:ip = None(不更新本地记录,改为自动查询真实值)
                     let _ = tx.send(AppEvent::CfDnsDone(outcome, zone, None));
                     ectx.request_repaint();
@@ -1037,8 +1106,13 @@ impl CfApp {
                 }
                 self.sync_cf_token();
                 let token = self.ui_cf_token.trim().to_string();
-                let domain =
-                    self.cfg.cf_dns.domain.trim().trim_end_matches('.').to_string();
+                let domain = self
+                    .cfg
+                    .cf_dns
+                    .domain
+                    .trim()
+                    .trim_end_matches('.')
+                    .to_string();
                 if token.is_empty() || domain.is_empty() {
                     self.status_msg = "请先填写 Cloudflare API Token 与发布域名".into();
                     return;
@@ -1132,8 +1206,16 @@ impl CfApp {
     /// 后台只读查询发布域名当前 A 记录(不占 busy 闸门,结果经 CfRecordFetched 回流)
     fn fetch_cf_record_async(&self, ctx: &egui::Context) {
         let token = self.cfg.cf_dns.api_token.trim().to_string();
-        let domain = self.cfg.cf_dns.domain.trim().trim_end_matches('.').to_string();
-        let Some(zone) = self.cfg.cf_dns.zone_id.clone() else { return };
+        let domain = self
+            .cfg
+            .cf_dns
+            .domain
+            .trim()
+            .trim_end_matches('.')
+            .to_string();
+        let Some(zone) = self.cfg.cf_dns.zone_id.clone() else {
+            return;
+        };
         if token.is_empty() || domain.is_empty() {
             return;
         }
@@ -1207,19 +1289,19 @@ impl CfApp {
         };
         // DNS 发布任务快照(跨线程只读;未启用或未配置则为 None)
         let cf_job: Option<(String, String, Option<String>, String)> = if want_dns {
-                let c = &self.cfg.cf_dns;
-                let token = c.api_token.trim().to_string();
-                let domain = c.domain.trim().trim_end_matches('.').to_string();
-                if token.is_empty() || domain.is_empty() {
-                    None
-                } else {
-                    self.results
-                        .first()
-                        .map(|r| (token, domain, c.zone_id.clone(), r.ip.clone()))
-                }
-            } else {
+            let c = &self.cfg.cf_dns;
+            let token = c.api_token.trim().to_string();
+            let domain = c.domain.trim().trim_end_matches('.').to_string();
+            if token.is_empty() || domain.is_empty() {
                 None
-            };
+            } else {
+                self.results
+                    .first()
+                    .map(|r| (token, domain, c.zone_id.clone(), r.ip.clone()))
+            }
+        } else {
+            None
+        };
         let tx = self.tx.clone();
         let ectx = ctx.clone();
         let log = self.log.clone();
@@ -1227,7 +1309,7 @@ impl CfApp {
             let outcome = if privilege::is_elevated() {
                 crate::hosts::apply_job(&job)
             } else {
-                privilege::elevate_write_hosts(&job).unwrap_or_else(|e| WriteOutcome::fail(e))
+                privilege::elevate_write_hosts(&job).unwrap_or_else(WriteOutcome::fail)
             };
             if outcome.ok {
                 for d in &outcome.diff {
@@ -1281,14 +1363,19 @@ impl CfApp {
         self.pump_events(ctx);
         // 调度线程协作:递交配置快照 + 读回「上次自动执行」。
         // (定时调度本身在独立线程跑,窗口隐藏/Wayland 停帧时照常触发)
-        *SCHED_SIG.get_or_init(|| Mutex::new(None)).lock().unwrap() = Some(SchedSig {
+        *SCHED_SIG
+            .get_or_init(|| Mutex::new(None))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(SchedSig {
             enabled: self.cfg.schedule.enabled,
             interval_min: self.cfg.schedule.interval_minutes,
             cfg: self.cfg.clone(),
         });
         self.last_auto_at = match LAST_AUTO_SECS.load(Ordering::SeqCst) {
             0 => None,
-            s => chrono::DateTime::from_timestamp(s, 0).map(|utc| utc.with_timezone(&chrono::Local)),
+            s => {
+                chrono::DateTime::from_timestamp(s, 0).map(|utc| utc.with_timezone(&chrono::Local))
+            }
         };
         let mut acts: Vec<Act> = Vec::new();
 
@@ -1370,7 +1457,7 @@ impl CfApp {
                 && !STARTUP_ACTIVATED.load(std::sync::atomic::Ordering::SeqCst)
             {
                 let frame = STARTUP_FRAME.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                if frame % 15 == 0
+                if frame.is_multiple_of(15)
                     && STARTUP_ATTEMPTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < 20
                 {
                     let sent = crate::tray::x11_activate_window();
@@ -1397,7 +1484,8 @@ impl CfApp {
                 trim_working_set();
                 self.ws_trimmed = true;
                 #[cfg(windows)]
-                self.log.info("已进入空闲:修剪工作集,降低任务管理器内存占用");
+                self.log
+                    .info("已进入空闲:修剪工作集,降低任务管理器内存占用");
                 #[cfg(not(windows))]
                 self.log.info("已进入空闲");
             } else {
@@ -1427,22 +1515,23 @@ impl CfApp {
         // 第一行:当前最优(等宽大字)+ 指标 + 右侧上次更新
         ui.horizontal(|ui| {
             let lr = &self.cfg.last_run;
-            if let (Some(ip), Some(ms), Some(mb), Some(rg)) =
-                (&lr.best_ip, &lr.best_latency_ms, &lr.best_speed_mb, &lr.best_region)
-            {
+            if let (Some(ip), Some(ms), Some(mb), Some(rg)) = (
+                &lr.best_ip,
+                &lr.best_latency_ms,
+                &lr.best_speed_mb,
+                &lr.best_region,
+            ) {
                 // 「当前最优」小号 CJK 与 20px 等宽 IP 同排:横向布局把各元素在
                 // 行内居中,galley 盒高不同(23px vs 15px)导致墨迹底边错开数 px。
                 // 先占小字位、再放 IP label 拿到实际落位,按两者墨迹包围盒
                 // (mesh_bounds)底边差精确下移小字,使墨迹底边与 IP 数字齐平。
                 let small_font = egui::TextStyle::Small.resolve(ui.style());
-                let s_galley = ui
-                    .painter()
-                    .layout_no_wrap("当前最优".to_owned(), small_font, p.muted_fg);
-                let i_galley = ui.painter().layout_no_wrap(
-                    ip.clone(),
-                    egui::FontId::monospace(20.0),
-                    p.ok,
-                );
+                let s_galley =
+                    ui.painter()
+                        .layout_no_wrap("当前最优".to_owned(), small_font, p.muted_fg);
+                let i_galley =
+                    ui.painter()
+                        .layout_no_wrap(ip.clone(), egui::FontId::monospace(20.0), p.ok);
                 let (rect, _) = ui.allocate_exact_size(s_galley.size(), egui::Sense::hover());
                 let ip_resp = ui.label(
                     RichText::new(ip.as_str())
@@ -1460,8 +1549,11 @@ impl CfApp {
                 };
                 let shift = (ip_resp.rect.top() + ink_bottom(&i_galley, i_galley.size().y))
                     - (rect.top() + ink_bottom(&s_galley, s_galley.size().y));
-                ui.painter()
-                    .galley(rect.left_top() + egui::vec2(0.0, shift), s_galley, p.muted_fg);
+                ui.painter().galley(
+                    rect.left_top() + egui::vec2(0.0, shift),
+                    s_galley,
+                    p.muted_fg,
+                );
                 ui.label(
                     RichText::new(format!("{ms:.0}ms · {mb:.1}MB/s · {rg}"))
                         .small()
@@ -1473,7 +1565,11 @@ impl CfApp {
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if let Some(at) = &lr.at {
-                    ui.label(RichText::new(format!("上次更新 {at}")).small().color(p.muted_fg));
+                    ui.label(
+                        RichText::new(format!("上次更新 {at}"))
+                            .small()
+                            .color(p.muted_fg),
+                    );
                 }
             });
         });
@@ -1504,7 +1600,15 @@ impl CfApp {
             ui.add_space(6.0);
 
             // 次操作:幽灵样式(描边透明底)
-            let b2 = styled_button(ui, "仅测速", None, BtnStyle::Ghost, BtnSize::Normal, idle, "");
+            let b2 = styled_button(
+                ui,
+                "仅测速",
+                None,
+                BtnStyle::Ghost,
+                BtnSize::Normal,
+                idle,
+                "",
+            );
             if b2.clicked() {
                 acts.push(Act::StartTest { auto_apply: false });
             }
@@ -1545,9 +1649,17 @@ impl CfApp {
                         .test_start
                         .map(|t| format!(" · {}", fmt_elapsed(t.elapsed())))
                         .unwrap_or_default();
-                    ui.label(RichText::new(format!("{b} · {}{el}", self.stage)).small().strong());
+                    ui.label(
+                        RichText::new(format!("{b} · {}{el}", self.stage))
+                            .small()
+                            .strong(),
+                    );
                 } else if !self.status_msg.is_empty() {
-                    let color = if self.status_msg.starts_with('✗') { p.err } else { p.muted_fg };
+                    let color = if self.status_msg.starts_with('✗') {
+                        p.err
+                    } else {
+                        p.muted_fg
+                    };
                     // 状态栏空间有限:超长截断(完整内容悬停可见/查日志)
                     let shown: String = if self.status_msg.chars().count() > 48 {
                         let s: String = self.status_msg.chars().take(48).collect();
@@ -1569,12 +1681,25 @@ impl CfApp {
             let (frac, text) = match &self.prog {
                 Some(pr) if pr.total > 0 => {
                     let pct = (pr.done as f32 / pr.total as f32).clamp(0.0, 1.0);
-                    let name = if pr.phase == 0 { "延迟测速" } else { "下载测速" };
-                    let note =
-                        if pr.note.is_empty() { String::new() } else { format!(" · {}", pr.note) };
+                    let name = if pr.phase == 0 {
+                        "延迟测速"
+                    } else {
+                        "下载测速"
+                    };
+                    let note = if pr.note.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" · {}", pr.note)
+                    };
                     (
                         pct.max(0.01),
-                        format!("{name} {:.0}% · {}/{}{}", pct * 100.0, pr.done, pr.total, note),
+                        format!(
+                            "{name} {:.0}% · {}/{}{}",
+                            pct * 100.0,
+                            pr.done,
+                            pr.total,
+                            note
+                        ),
                     )
                 }
                 _ => {
@@ -1614,8 +1739,8 @@ impl CfApp {
         ];
         for (t, icon, label) in items {
             let sel = self.tab == t;
-            let (rect, resp) =
-                ui.allocate_exact_size(egui::vec2(ui.available_width(), 36.0), egui::Sense::click());
+            let (rect, resp) = ui
+                .allocate_exact_size(egui::vec2(ui.available_width(), 36.0), egui::Sense::click());
             let hovered = resp.hovered();
             if resp.clicked() {
                 self.tab = t;
@@ -1637,10 +1762,16 @@ impl CfApp {
                     egui::pos2(rect.left(), rect.top() + 8.0),
                     egui::pos2(rect.left() + 2.5, rect.bottom() - 8.0),
                 );
-                ui.painter().rect_filled(bar, egui::Rounding::same(2.0), p.accent);
+                ui.painter()
+                    .rect_filled(bar, egui::Rounding::same(2.0), p.accent);
             }
             let icon_color = if sel { p.accent } else { p.muted_fg };
-            draw_nav_icon(ui, icon, rect.left_center() + egui::vec2(16.0, -ICON_OPTICAL_UP), icon_color);
+            draw_nav_icon(
+                ui,
+                icon,
+                rect.left_center() + egui::vec2(16.0, -ICON_OPTICAL_UP),
+                icon_color,
+            );
             ui.painter().text(
                 rect.left_center() + egui::vec2(36.0, 0.0),
                 egui::Align2::LEFT_CENTER,
@@ -1652,13 +1783,33 @@ impl CfApp {
         }
 
         ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
-            let el = if privilege::is_elevated() { "管理员权限" } else { "普通权限" };
+            let el = if privilege::is_elevated() {
+                "管理员权限"
+            } else {
+                "普通权限"
+            };
             ui.label(RichText::new(el).small().color(p.muted_fg));
-            ui.label(RichText::new(concat!("cf-hosts-gui v", env!("CARGO_PKG_VERSION"))).small().color(p.muted_fg));
+            ui.label(
+                RichText::new(concat!("cf-hosts-gui v", env!("CARGO_PKG_VERSION")))
+                    .small()
+                    .color(p.muted_fg),
+            );
             ui.add_space(2.0);
-            let btn_label = if self.cfg.dark_mode { "切换浅色" } else { "切换深色" };
-            if styled_button(ui, btn_label, None, BtnStyle::Ghost, BtnSize::Small, true, "")
-                .clicked()
+            let btn_label = if self.cfg.dark_mode {
+                "切换浅色"
+            } else {
+                "切换深色"
+            };
+            if styled_button(
+                ui,
+                btn_label,
+                None,
+                BtnStyle::Ghost,
+                BtnSize::Small,
+                true,
+                "",
+            )
+            .clicked()
             {
                 acts.push(Act::ToggleTheme);
             }
@@ -1670,7 +1821,12 @@ impl CfApp {
 
     fn ui_domains(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
         let p = pal(ui);
-        page_header(ui, "域名", "DOMAINS", "程序只维护 hosts 中自己的区块,其他内容不动");
+        page_header(
+            ui,
+            "域名",
+            "DOMAINS",
+            "程序只维护 hosts 中自己的区块,其他内容不动",
+        );
 
         card(ui, |ui| {
             // 添加行(定高居中:TextEdit / 按钮 / 标签共享中心线)
@@ -1691,8 +1847,16 @@ impl CfApp {
                     acts.push(Act::AddDomain);
                 }
                 ui.add_space(6.0);
-                if styled_button(ui, "添加", None, BtnStyle::Primary, BtnSize::Small, true, "")
-                    .clicked()
+                if styled_button(
+                    ui,
+                    "添加",
+                    None,
+                    BtnStyle::Primary,
+                    BtnSize::Small,
+                    true,
+                    "",
+                )
+                .clicked()
                 {
                     acts.push(Act::AddDomain);
                 }
@@ -1721,100 +1885,108 @@ impl CfApp {
                 ui.add_space(10.0);
                 ui.vertical_centered(|ui| {
                     ui.label(RichText::new("暂无域名").size(15.0).strong());
-                    ui.label(RichText::new("在上方输入框添加(如 example.com)").small().color(p.muted_fg));
+                    ui.label(
+                        RichText::new("在上方输入框添加(如 example.com)")
+                            .small()
+                            .color(p.muted_fg),
+                    );
                 });
                 ui.add_space(10.0);
                 return;
             }
 
             table(ui, &[130.0, 130.0, 100.0, 160.0])
-            .header(28.0, |mut header| {
-                header.col(|ui| table_head(ui, p, "域名"));
-                header.col(|ui| table_head(ui, p, "选定 IP"));
-                header.col(|ui| table_head(ui, p, "当前生效"));
-                header.col(|ui| table_head(ui, p, "状态"));
-                header.col(|ui| table_head(ui, p, "操作"));
-            })
-            .body(|mut body| {
-                for (i, (name, pin, eff)) in rows.iter().enumerate() {
-                    body.row(30.0, |mut row| {
-                        row.col(|ui| { ui.label(name); });
-                        row.col(|ui| {
-                            match pin {
-                                Some(ip) => {
-                                    ui.label(RichText::new(ip).monospace());
-                                }
-                                None => {
-                                    ui.label(RichText::new("自动(第一名)").weak());
-                                }
-                            };
-                        });
-                        row.col(|ui| {
-                            match eff {
-                                Some(e) => {
-                                    ui.label(RichText::new(e).monospace());
-                                }
-                                None => {
-                                    ui.label(RichText::new("—").weak());
-                                }
-                            };
-                        });
-                        row.col(|ui| {
-                            let expected = pin.clone().or_else(|| best_ip.clone());
-                            let (txt, color, tip): (&str, Color32, String) =
-                                match (eff, expected) {
-                                    (Some(e), Some(x)) if e == &x => {
-                                        ("✓ 生效", p.ok, "hosts 已指向期望 IP".into())
+                .header(28.0, |mut header| {
+                    header.col(|ui| table_head(ui, p, "域名"));
+                    header.col(|ui| table_head(ui, p, "选定 IP"));
+                    header.col(|ui| table_head(ui, p, "当前生效"));
+                    header.col(|ui| table_head(ui, p, "状态"));
+                    header.col(|ui| table_head(ui, p, "操作"));
+                })
+                .body(|mut body| {
+                    for (i, (name, pin, eff)) in rows.iter().enumerate() {
+                        body.row(30.0, |mut row| {
+                            row.col(|ui| {
+                                ui.label(name);
+                            });
+                            row.col(|ui| {
+                                match pin {
+                                    Some(ip) => {
+                                        ui.label(RichText::new(ip).monospace());
                                     }
-                                    (Some(e), _) => (
-                                        "⚠ 不一致",
-                                        p.warn,
-                                        format!("hosts 当前指向 {e};点上方「写入 hosts」更新"),
-                                    ),
-                                    _ => ("未写入", p.muted_fg, "尚未写入 hosts".into()),
+                                    None => {
+                                        ui.label(RichText::new("自动(第一名)").weak());
+                                    }
                                 };
-                            ui.label(RichText::new(txt).color(color)).on_hover_text(tip);
-                        });
-                        row.col(|ui| {
-                            ui.horizontal(|ui| {
-                                if pin.is_some()
-                                    && styled_button(
+                            });
+                            row.col(|ui| {
+                                match eff {
+                                    Some(e) => {
+                                        ui.label(RichText::new(e).monospace());
+                                    }
+                                    None => {
+                                        ui.label(RichText::new("—").weak());
+                                    }
+                                };
+                            });
+                            row.col(|ui| {
+                                let expected = pin.clone().or_else(|| best_ip.clone());
+                                let (txt, color, tip): (&str, Color32, String) =
+                                    match (eff, expected) {
+                                        (Some(e), Some(x)) if e == &x => {
+                                            ("✓ 生效", p.ok, "hosts 已指向期望 IP".into())
+                                        }
+                                        (Some(e), _) => (
+                                            "⚠ 不一致",
+                                            p.warn,
+                                            format!("hosts 当前指向 {e};点上方「写入 hosts」更新"),
+                                        ),
+                                        _ => ("未写入", p.muted_fg, "尚未写入 hosts".into()),
+                                    };
+                                ui.label(RichText::new(txt).color(color)).on_hover_text(tip);
+                            });
+                            row.col(|ui| {
+                                ui.horizontal(|ui| {
+                                    if pin.is_some()
+                                        && styled_button(
+                                            ui,
+                                            "清除选定",
+                                            None,
+                                            BtnStyle::Ghost,
+                                            BtnSize::Small,
+                                            true,
+                                            "",
+                                        )
+                                        .clicked()
+                                    {
+                                        acts.push(Act::ClearPin(i));
+                                    }
+                                    if styled_button(
                                         ui,
-                                        "清除选定",
+                                        "移除",
                                         None,
-                                        BtnStyle::Ghost,
+                                        BtnStyle::Danger,
                                         BtnSize::Small,
                                         true,
                                         "",
                                     )
                                     .clicked()
-                                {
-                                    acts.push(Act::ClearPin(i));
-                                }
-                                if styled_button(
-                                    ui,
-                                    "移除",
-                                    None,
-                                    BtnStyle::Danger,
-                                    BtnSize::Small,
-                                    true,
-                                    "",
-                                )
-                                .clicked()
-                                {
-                                    acts.push(Act::RemoveDomain(i));
-                                }
+                                    {
+                                        acts.push(Act::RemoveDomain(i));
+                                    }
+                                });
                             });
                         });
-                    });
-                }
-            });
+                    }
+                });
         });
         ui.add_space(6.0);
         ui.label(
-            RichText::new("提示:添加/移除域名后,点上方「把结果写入 hosts」生效;「清除选定」会立即写入。")
-                .small()
-                .color(p.muted_fg),
+            RichText::new(
+                "提示:添加/移除域名后,点上方「把结果写入 hosts」生效;「清除选定」会立即写入。",
+            )
+            .small()
+            .color(p.muted_fg),
         );
     }
 
@@ -1836,22 +2008,27 @@ impl CfApp {
             }
             ui.add_space(4.0);
             let n = self.output_lines.len();
-            let out_label = if n > 0 { format!("运行输出 ({n})") } else { "运行输出".to_string() };
+            let out_label = if n > 0 {
+                format!("运行输出 ({n})")
+            } else {
+                "运行输出".to_string()
+            };
             if seg_tab(ui, &out_label, self.results_tab == ResultsTab::Output) {
                 self.results_tab = ResultsTab::Output;
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(
-                    RichText::new("测速时自动切到运行输出,完成后切回").small().color(p.muted_fg),
+                    RichText::new("测速时自动切到运行输出,完成后切回")
+                        .small()
+                        .color(p.muted_fg),
                 );
             });
         });
         // 页签条基线:整宽细线,激活页签的下划线压在其上 → 经典 tab 观感
-        let (line_rect, _) = ui.allocate_exact_size(
-            egui::vec2(ui.available_width(), 1.0),
-            egui::Sense::hover(),
-        );
-        ui.painter().rect_filled(line_rect, egui::Rounding::same(0.0), p.border);
+        let (line_rect, _) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+        ui.painter()
+            .rect_filled(line_rect, egui::Rounding::same(0.0), p.border);
         ui.add_space(8.0);
 
         // ---- 运行输出页签:整页控制台 ----
@@ -1869,7 +2046,9 @@ impl CfApp {
                         ui.add(egui::Spinner::new());
                         ui.label(RichText::new("测速进行中").size(15.0).strong());
                         ui.label(
-                            RichText::new("切到「运行输出」页签看实时日志").small().color(p.muted_fg),
+                            RichText::new("切到「运行输出」页签看实时日志")
+                                .small()
+                                .color(p.muted_fg),
                         );
                     } else {
                         ui.label(RichText::new("暂无结果").size(15.0).strong());
@@ -1889,8 +2068,7 @@ impl CfApp {
         card(ui, |ui| {
             centered_row(ui, 26.0, |ui| {
                 ui.label("「写入Hosts」绑定:");
-                let names: Vec<String> =
-                    self.cfg.domains.iter().map(|d| d.name.clone()).collect();
+                let names: Vec<String> = self.cfg.domains.iter().map(|d| d.name.clone()).collect();
                 if names.is_empty() {
                     ui.label(RichText::new("(请先在「域名」页添加域名)").weak());
                 } else {
@@ -1908,7 +2086,11 @@ impl CfApp {
                 ui.separator();
                 let vip = self.cfg.cf_dns.domain.trim();
                 if vip.is_empty() {
-                    ui.label(RichText::new("「更新DNS」发布:(未配置,见设置)").small().weak());
+                    ui.label(
+                        RichText::new("「更新DNS」发布:(未配置,见设置)")
+                            .small()
+                            .weak(),
+                    );
                 } else if let CfRecordView::Live(r) = &self.cf_record {
                     ui.label(
                         RichText::new(format!("「更新DNS」发布:{vip} → {}", r.ip))
@@ -1917,7 +2099,9 @@ impl CfApp {
                     );
                 } else {
                     ui.label(
-                        RichText::new(format!("「更新DNS」发布:{vip}")).small().color(p.ok),
+                        RichText::new(format!("「更新DNS」发布:{vip}"))
+                            .small()
+                            .color(p.ok),
                     );
                 }
             });
@@ -2483,8 +2667,16 @@ impl CfApp {
         });
             });
         ui.add_space(10.0);
-        if styled_button(ui, "保存设置", None, BtnStyle::Primary, BtnSize::Normal, true, "")
-            .clicked()
+        if styled_button(
+            ui,
+            "保存设置",
+            None,
+            BtnStyle::Primary,
+            BtnSize::Normal,
+            true,
+            "",
+        )
+        .clicked()
         {
             acts.push(Act::SaveConfig);
         }
@@ -2511,8 +2703,16 @@ impl CfApp {
         card(ui, |ui| {
             centered_row(ui, 24.0, |ui| {
                 ui.label(RichText::new("运行日志(最新在上)").strong());
-                if styled_button(ui, "复制", None, BtnStyle::Ghost, BtnSize::Small, true, "复制全部日志到剪贴板")
-                    .clicked()
+                if styled_button(
+                    ui,
+                    "复制",
+                    None,
+                    BtnStyle::Ghost,
+                    BtnSize::Small,
+                    true,
+                    "复制全部日志到剪贴板",
+                )
+                .clicked()
                 {
                     ui.ctx().output_mut(|o| o.copied_text = lines.join("\n"));
                 }
@@ -2557,7 +2757,11 @@ impl eframe::App for CfApp {
 
 fn apply_visuals(ctx: &egui::Context, dark: bool) {
     let p = palette(dark);
-    ctx.set_visuals(if dark { egui::Visuals::dark() } else { egui::Visuals::light() });
+    ctx.set_visuals(if dark {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    });
     ctx.style_mut(|s| {
         // 分层背景:窗口底 → 面板 → 卡片(glassmorphism 的层深,无模糊用色阶表达)
         s.visuals.dark_mode = dark;
@@ -2672,8 +2876,6 @@ fn centered_row<R>(
 }
 
 /// 状态胶囊:token 色 12% 底 + token 色文字
-
-
 fn page_header(ui: &mut egui::Ui, title: &str, tag: &str, sub: &str) {
     let p = pal(ui);
     ui.horizontal(|ui| {
@@ -2713,8 +2915,16 @@ fn console_card(ui: &mut egui::Ui, title: &str, lines: &[String], fill: bool) {
     card(ui, |ui| {
         centered_row(ui, 24.0, |ui| {
             ui.label(RichText::new(title).strong());
-            if styled_button(ui, "复制", None, BtnStyle::Ghost, BtnSize::Small, true, "复制全部输出到剪贴板")
-                .clicked()
+            if styled_button(
+                ui,
+                "复制",
+                None,
+                BtnStyle::Ghost,
+                BtnSize::Small,
+                true,
+                "复制全部输出到剪贴板",
+            )
+            .clicked()
             {
                 ui.ctx().output_mut(|o| o.copied_text = lines.join("\n"));
             }
@@ -2746,11 +2956,16 @@ fn console_card(ui: &mut egui::Ui, title: &str, lines: &[String], fill: bool) {
 /// 下划线页签:active = 加粗文字 + 底部 accent 短下划线(压在页签条基线上)
 fn seg_tab(ui: &mut egui::Ui, label: &str, active: bool) -> bool {
     let p = pal(ui);
-        let font = egui::FontId::proportional(if active { 15.0 } else { 14.0 });
+    let font = egui::FontId::proportional(if active { 15.0 } else { 14.0 });
     // 两遍排版:先量宽,再烘焙最终颜色(galley 颜色在 layout 时固定)
     let text_w = ui
         .painter()
-        .layout(label.to_owned(), font.clone(), Color32::WHITE, f32::INFINITY)
+        .layout(
+            label.to_owned(),
+            font.clone(),
+            Color32::WHITE,
+            f32::INFINITY,
+        )
         .size()
         .x;
     let (rect, resp) =
@@ -2760,7 +2975,9 @@ fn seg_tab(ui: &mut egui::Ui, label: &str, active: bool) -> bool {
         ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
     }
     let color = if active || hovered { p.fg } else { p.muted_fg };
-    let galley = ui.painter().layout(label.to_owned(), font, color, f32::INFINITY);
+    let galley = ui
+        .painter()
+        .layout(label.to_owned(), font, color, f32::INFINITY);
     let pos = egui::pos2(rect.center().x - galley.size().x * 0.5, rect.top() + 5.0);
     ui.painter().galley(pos, galley, color);
     if active {
@@ -2769,7 +2986,8 @@ fn seg_tab(ui: &mut egui::Ui, label: &str, active: bool) -> bool {
             egui::pos2(rect.left() + 3.0, rect.bottom() - 3.0),
             egui::pos2(rect.right() - 3.0, rect.bottom() - 0.5),
         );
-        ui.painter().rect_filled(bar, egui::Rounding::same(2.0), p.accent);
+        ui.painter()
+            .rect_filled(bar, egui::Rounding::same(2.0), p.accent);
     }
     resp.clicked()
 }
@@ -2831,14 +3049,19 @@ fn styled_button(
 ) -> egui::Response {
     let p = pal(ui);
     let (font_size, height, pad_x, icon_w, rounding) = match size {
-    BtnSize::Normal => (15.0, 32.0, 14.0, 22.0, 8.0),
-    BtnSize::Small => (13.0, 24.0, 10.0, 18.0, 6.0),
+        BtnSize::Normal => (15.0, 32.0, 14.0, 22.0, 8.0),
+        BtnSize::Small => (13.0, 24.0, 10.0, 18.0, 6.0),
     };
     let font = egui::FontId::proportional(font_size);
     // 第一遍排版仅测宽(悬停态决定颜色,颜色又需在排版时烘焙,故两遍)
     let text_w = ui
         .painter()
-        .layout(label.to_owned(), font.clone(), Color32::WHITE, f32::INFINITY)
+        .layout(
+            label.to_owned(),
+            font.clone(),
+            Color32::WHITE,
+            f32::INFINITY,
+        )
         .size()
         .x;
     let has_icon = icon.is_some();
@@ -2855,15 +3078,28 @@ fn styled_button(
     let (fill, stroke, text_color, icon_color) = match style {
         BtnStyle::Primary => {
             if enabled {
-                let fill = if hovered { mix(p.accent, p.fg, 0.12) } else { p.accent };
+                let fill = if hovered {
+                    mix(p.accent, p.fg, 0.12)
+                } else {
+                    p.accent
+                };
                 (fill, egui::Stroke::NONE, p.on_accent, p.on_accent)
             } else {
-                (mix(p.accent, p.panel, 0.55), egui::Stroke::NONE, p.muted_fg, p.muted_fg)
+                (
+                    mix(p.accent, p.panel, 0.55),
+                    egui::Stroke::NONE,
+                    p.muted_fg,
+                    p.muted_fg,
+                )
             }
         }
         BtnStyle::Ghost => {
             if enabled {
-                let fill = if hovered { mix(p.card, p.fg, 0.08) } else { Color32::TRANSPARENT };
+                let fill = if hovered {
+                    mix(p.card, p.fg, 0.08)
+                } else {
+                    Color32::TRANSPARENT
+                };
                 (
                     fill,
                     egui::Stroke::new(1.0_f32, p.border_strong),
@@ -2924,7 +3160,8 @@ fn styled_button(
         }
     };
 
-    ui.painter().rect(rect, egui::Rounding::same(rounding), fill, stroke);
+    ui.painter()
+        .rect(rect, egui::Rounding::same(rounding), fill, stroke);
     if let Some(kind) = icon {
         draw_nav_icon(
             ui,
@@ -2993,7 +3230,10 @@ fn draw_nav_icon(ui: &egui::Ui, kind: NavIcon, center: egui::Pos2, color: Color3
     let pt = ui.painter();
     match kind {
         NavIcon::Link => {
-            let d = egui::vec2(0.7071, 0.7071); // 45°
+            let d = egui::vec2(
+                std::f32::consts::FRAC_1_SQRT_2,
+                std::f32::consts::FRAC_1_SQRT_2,
+            ); // 45°
             for c in [center - d * 3.2, center + d * 3.2] {
                 let points = capsule_outline(c, d, 2.8, 2.0);
                 pt.add(egui::Shape::Path(egui::epaint::PathShape {
@@ -3048,7 +3288,7 @@ fn draw_cloud(ui: &mut egui::Ui, color: Color32, size: f32) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
     let c = rect.center();
     let s = size / 20.0; // 设计基准 20px 画布
-    // (中心偏移, 半径, 起角, 终角) — 数学角,绘制时 y 取负(屏幕 y 向下)
+                         // (中心偏移, 半径, 起角, 终角) — 数学角,绘制时 y 取负(屏幕 y 向下)
     let arcs: [((f32, f32), f32, f32, f32); 3] = [
         ((-4.6, 0.6), 2.8, -90.0, -270.0), // 左鼓包:底→左→顶
         ((0.2, -0.8), 4.2, 160.0, 20.0),   // 中大鼓包:左下→顶→右下
@@ -3108,7 +3348,11 @@ fn fmt_elapsed(d: std::time::Duration) -> String {
 
 fn window_icon() -> Option<egui::IconData> {
     let rgba = icon_rgba_64();
-    Some(egui::IconData { rgba, width: 64, height: 64 })
+    Some(egui::IconData {
+        rgba,
+        width: 64,
+        height: 64,
+    })
 }
 
 /// 64x64 程序图标 RGBA(窗口图标与托盘图标共用同一绘制)
@@ -3188,7 +3432,11 @@ pub fn png_encode_rgba(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
         for &b in data {
             crc ^= b as u32;
             for _ in 0..8 {
-                crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+                crc = if crc & 1 != 0 {
+                    (crc >> 1) ^ 0xEDB8_8320
+                } else {
+                    crc >> 1
+                };
             }
         }
         !crc
@@ -3262,8 +3510,7 @@ fn setup_fonts(ctx: &egui::Context) {
     // Windows:内嵌子集字体(按 src/ 源码全部字符生成;新增 UI 文案后重跑
     // tools/make_font_subset.py 再编译,否则新字符会显示为方框)
     #[cfg(windows)]
-    let font_bytes: Option<Vec<u8>> =
-        Some(include_bytes!("../assets/cjk-subset.ttf").to_vec());
+    let font_bytes: Option<Vec<u8>> = Some(include_bytes!("../assets/cjk-subset.ttf").to_vec());
     // 其他平台:探测系统字体
     #[cfg(not(windows))]
     let font_bytes: Option<Vec<u8>> = {
@@ -3319,10 +3566,12 @@ fn setup_fonts(ctx: &egui::Context) {
 
 #[cfg(windows)]
 fn trim_working_set() {
-    use windows_sys::Win32::System::Threading::SetProcessWorkingSetSize;
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    use windows_sys::Win32::System::Threading::SetProcessWorkingSetSize;
     // (SIZE_MAX, SIZE_MAX) = 把当前工作集页面换出,交互时按需换回
-    unsafe { SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX); }
+    unsafe {
+        SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
 }
 #[cfg(not(windows))]
 fn trim_working_set() {}
@@ -3378,9 +3627,7 @@ pub fn run_gui() {
         crate::tray::X11_FORCED.store(true, std::sync::atomic::Ordering::SeqCst);
         eprintln!("cf-hosts-gui: 强制 X11 后端(XWayland)以支持关窗完全隐藏");
     } else if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-        eprintln!(
-            "cf-hosts-gui: 原生 Wayland 后端(关窗进托盘 = 最小化,请从任务栏/程序坞点击恢复)"
-        );
+        eprintln!("cf-hosts-gui: 原生 Wayland 后端(关窗进托盘 = 最小化,请从任务栏/程序坞点击恢复)");
     }
     #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
     let mut options = eframe::NativeOptions {

@@ -40,11 +40,7 @@ static TRAY_OK: AtomicBool = AtomicBool::new(false);
 
 /// 关窗决策:满足「配置开启 + 托盘可用 + 非托盘退出」才拦截关窗隐藏,
 /// 否则放行走默认退出。纯函数,selftest 覆盖全部组合。
-pub fn should_hide_on_close(
-    close_to_tray: bool,
-    tray_available: bool,
-    force_exit: bool,
-) -> bool {
+pub fn should_hide_on_close(close_to_tray: bool, tray_available: bool, force_exit: bool) -> bool {
     close_to_tray && tray_available && !force_exit
 }
 
@@ -110,9 +106,7 @@ fn tray_host_present() -> bool {
         .output();
     match out {
         // 成功输出形如 "b true" / "b false"
-        Ok(o) if o.status.success() => {
-            String::from_utf8_lossy(&o.stdout).trim().ends_with("true")
-        }
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).trim().ends_with("true"),
         _ => true,
     }
 }
@@ -170,8 +164,10 @@ pub(crate) fn x11_activate_window() -> bool {
     };
     let names: Vec<(u32, Vec<u8>)> = list
         .value
-        .chunks_exact(4)
-        .map(|c| u32::from_ne_bytes(c.try_into().unwrap()))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| u32::from_ne_bytes(*c))
         .map(|w| {
             let name = conn
                 .get_property(false, w, AtomEnum::WM_NAME, AtomEnum::STRING, 0, 256)
@@ -184,7 +180,10 @@ pub(crate) fn x11_activate_window() -> bool {
         .collect();
     eprintln!(
         "托盘激活:候选窗口 {:?}",
-        names.iter().map(|(w, n)| (w, String::from_utf8_lossy(n))).collect::<Vec<_>>()
+        names
+            .iter()
+            .map(|(w, n)| (w, String::from_utf8_lossy(n)))
+            .collect::<Vec<_>>()
     );
     let Some((win, _)) = names.into_iter().find(|(_, n)| n == b"CF Hosts GUI") else {
         eprintln!("托盘激活:未按标题命中目标窗口");
@@ -201,10 +200,13 @@ pub(crate) fn x11_activate_window() -> bool {
             0, // depth:InputOnly 固定 0
             ts_win,
             root,
-            -1, -1, 1, 1,
-            0,  // border
+            -1,
+            -1,
+            1,
+            1,
+            0, // border
             WindowClass::INPUT_ONLY,
-            0,  // visual id 0 = CopyFromParent
+            0, // visual id 0 = CopyFromParent
             &CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE),
         )
         .is_err()
@@ -220,7 +222,13 @@ pub(crate) fn x11_activate_window() -> bool {
         None => return false,
     };
     if conn
-        .change_property32(PropMode::APPEND, ts_win, ts_atom, AtomEnum::CARDINAL, &[0u32])
+        .change_property32(
+            PropMode::APPEND,
+            ts_win,
+            ts_atom,
+            AtomEnum::CARDINAL,
+            &[0u32],
+        )
         .is_err()
     {
         return false;
@@ -249,7 +257,12 @@ pub(crate) fn x11_activate_window() -> bool {
         Some(r) => r.atom,
         None => return false,
     };
-    let msg = ClientMessageEvent::new(32, win, atom, ClientMessageData::from([2u32, time, 0, 0, 0]));
+    let msg = ClientMessageEvent::new(
+        32,
+        win,
+        atom,
+        ClientMessageData::from([2u32, time, 0, 0, 0]),
+    );
     let sent = conn
         .send_event(
             false,
@@ -264,7 +277,6 @@ pub(crate) fn x11_activate_window() -> bool {
 }
 
 // ---------- 非 Windows:显示/退出(经由 eframe viewport 命令) ----------
-
 
 #[cfg(not(windows))]
 fn tray_show_window() {
@@ -391,7 +403,9 @@ pub fn ctx_opt() -> Option<egui::Context> {
 /// 托盘的同一线程调用(内部含 Rc;run_native 返回后的主线程正合适)。
 /// 看门狗兜底:会话总线异常时注销可能不返回,2s 后强制放行退出。
 pub fn shutdown() {
-    let Some(t) = KEEP_ALIVE.lock().unwrap().take() else { return };
+    let Some(t) = KEEP_ALIVE.lock().unwrap().take() else {
+        return;
+    };
     std::thread::spawn(|| {
         std::thread::sleep(std::time::Duration::from_secs(2));
         std::process::exit(0);
@@ -412,7 +426,7 @@ mod win_impl {
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         self as wm, CallWindowProcW, EnumWindows, GetWindowLongPtrW, GetWindowRect,
-        GetWindowThreadProcessId, GetWindowTextLengthW, GetWindowTextW, SendMessageW,
+        GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, SendMessageW,
         SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
     };
 
@@ -437,7 +451,12 @@ mod win_impl {
         if msg == wm::WM_CLOSE && !FORCE_EXIT.load(Ordering::SeqCst) {
             // 关窗 = 移到屏幕外 + 摘掉任务栏按钮。
             // 不能用 SW_HIDE:eframe 0.27/winit 0.29 在窗口隐藏时事件循环会自旋,打满一个核。
-            let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+            let mut r = RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
             GetWindowRect(hwnd, &mut r);
             if r.left > -29000 {
                 // 只记录屏幕内的位置(避免重复关窗把 -30000 存进去)
@@ -448,11 +467,7 @@ mod win_impl {
             // 决定建不建按钮,TOOLWINDOW 会让按钮消失。瞬时 SW_HIDE(毫秒级)
             // 不会触发 eframe 隐藏自旋问题
             ShowWindow(hwnd, wm::SW_HIDE);
-            SetWindowLongPtrW(
-                hwnd,
-                wm::GWL_EXSTYLE,
-                ex | wm::WS_EX_TOOLWINDOW as isize,
-            );
+            SetWindowLongPtrW(hwnd, wm::GWL_EXSTYLE, ex | wm::WS_EX_TOOLWINDOW as isize);
             SetWindowPos(
                 hwnd,
                 0,
@@ -587,11 +602,7 @@ mod win_impl {
                 std::mem::transmute((*v).hr_init);
             hr_init(itf);
             let method: unsafe extern "system" fn(*mut Itf, HWND) -> i32 =
-                std::mem::transmute(if add {
-                    (*v).add_tab
-                } else {
-                    (*v).delete_tab
-                });
+                std::mem::transmute(if add { (*v).add_tab } else { (*v).delete_tab });
             method(itf, hwnd);
             let release: unsafe extern "system" fn(*mut Itf) -> usize =
                 std::mem::transmute((*v)._iunknown[2]);

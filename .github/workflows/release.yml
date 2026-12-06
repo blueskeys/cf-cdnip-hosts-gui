@@ -23,7 +23,7 @@ permissions:
   contents: write # 允许用内置 GITHUB_TOKEN 创建 Release
 
 env:
-  CFST_VERSION: v2.3.5 # 随包分发的 cfst 版本(GPL-3.0,须附带其 LICENSE;仅官方有 amd64 包)
+  CFST_VERSION: v2.3.5 # 随包分发的 cfst 版本(GPL-3.0,须附带其 LICENSE;三平台均有 amd64/arm64 包)
 
 jobs:
   build:
@@ -109,18 +109,25 @@ jobs:
           if [ "$RUNNER_OS" == "Windows" ]; then
             mkdir -p dist/bin
             cp "$BIN" dist/
-            # cfst 官方仅出 amd64 包:只随 x64 包分发(arm64 用户单独下载 cfst)
-            if [ -z "${{ matrix.target }}" ]; then
-              curl -L -o /tmp/cfst.zip "https://github.com/XIU2/CloudflareSpeedTest/releases/download/${CFST_VERSION}/cfst_windows_amd64.zip"
-              7z e -y /tmp/cfst.zip -o/tmp/cfst cfst.exe ip.txt
-              cp /tmp/cfst/cfst.exe /tmp/cfst/ip.txt dist/bin/
-              curl -L -o dist/bin/cfst-LICENSE "https://raw.githubusercontent.com/XIU2/CloudflareSpeedTest/${CFST_VERSION}/LICENSE"
-            fi
+            # cfst 三平台均有 amd64/arm64 包,按目标架构随包分发(开箱即有引擎)
+            CFST_ARCH=amd64
+            [ -n "${{ matrix.target }}" ] && CFST_ARCH=arm64
+            curl -L -o /tmp/cfst.zip "https://github.com/XIU2/CloudflareSpeedTest/releases/download/${CFST_VERSION}/cfst_windows_${CFST_ARCH}.zip"
+            7z e -y /tmp/cfst.zip -o/tmp/cfst cfst.exe ip.txt
+            cp /tmp/cfst/cfst.exe /tmp/cfst/ip.txt dist/bin/
+            curl -L -o dist/bin/cfst-LICENSE "https://raw.githubusercontent.com/XIU2/CloudflareSpeedTest/${CFST_VERSION}/LICENSE"
             # 7z 打包(勿用 powershell Compress-Archive:bash 展开通配符后多余参数会被当成位置参数报错)
             (cd dist && 7z a "../${{ matrix.artifact }}.zip" *)
           elif [ "$RUNNER_OS" == "macOS" ]; then
-            mkdir dist
+            mkdir -p dist/bin
             cp "$BIN" dist/
+            # cfst 三平台均有 amd64/arm64 包,按目标架构随包分发(开箱即有引擎)
+            CFST_ARCH=amd64
+            [ -n "${{ matrix.target }}" ] && CFST_ARCH=arm64
+            curl -L -o /tmp/cfst.zip "https://github.com/XIU2/CloudflareSpeedTest/releases/download/${CFST_VERSION}/cfst_darwin_${CFST_ARCH}.zip"
+            unzip -j -o /tmp/cfst.zip cfst ip.txt -d /tmp/cfst
+            cp /tmp/cfst/cfst /tmp/cfst/ip.txt dist/bin/
+            curl -L -o dist/bin/cfst-LICENSE "https://raw.githubusercontent.com/XIU2/CloudflareSpeedTest/${CFST_VERSION}/LICENSE"
             (cd dist && zip -r "../${{ matrix.artifact }}.zip" .)
           else
             # ---------- Linux:tar.gz(免安装,附 install.sh 用户级安装)+ deb(系统集成) ----------
@@ -131,15 +138,15 @@ jobs:
             cp assets/cf-hosts-gui.desktop assets/install.sh dist/
             chmod 755 dist/install.sh
             cp assets/icons/cf-hosts-gui-*.png dist/
-            if [ -z "${{ matrix.target }}" ]; then
-              # cfst 官方仅出 amd64 包:只随 x64 包分发(arm64 用户单独下载 cfst)
-              mkdir -p dist/bin
-              curl -L -o /tmp/cfst.tgz "https://github.com/XIU2/CloudflareSpeedTest/releases/download/${CFST_VERSION}/cfst_linux_amd64.tar.gz"
-              # 归档带 cfst_linux_amd64/ 目录前缀
-              tar -xzf /tmp/cfst.tgz -C /tmp cfst_linux_amd64/cfst cfst_linux_amd64/ip.txt
-              cp /tmp/cfst_linux_amd64/cfst /tmp/cfst_linux_amd64/ip.txt dist/bin/
-              curl -L -o dist/bin/cfst-LICENSE "https://raw.githubusercontent.com/XIU2/CloudflareSpeedTest/${CFST_VERSION}/LICENSE"
-            fi
+            # cfst 三平台均有 amd64/arm64 包,按目标架构随包分发(开箱即有引擎)
+            CFST_ARCH=amd64
+            [ -n "${{ matrix.target }}" ] && CFST_ARCH=arm64
+            mkdir -p dist/bin
+            curl -L -o /tmp/cfst.tgz "https://github.com/XIU2/CloudflareSpeedTest/releases/download/${CFST_VERSION}/cfst_linux_${CFST_ARCH}.tar.gz"
+            # 归档带 cfst_linux_<arch>/ 目录前缀
+            tar -xzf /tmp/cfst.tgz -C /tmp "cfst_linux_${CFST_ARCH}/cfst" "cfst_linux_${CFST_ARCH}/ip.txt"
+            cp "/tmp/cfst_linux_${CFST_ARCH}/cfst" "/tmp/cfst_linux_${CFST_ARCH}/ip.txt" dist/bin/
+            curl -L -o dist/bin/cfst-LICENSE "https://raw.githubusercontent.com/XIU2/CloudflareSpeedTest/${CFST_VERSION}/LICENSE"
             tar -czf "${{ matrix.artifact }}.tar.gz" -C dist .
 
             # deb:desktop 文件 + hicolor 图标(GNOME/KDE 任务栏显示应用图标必需);

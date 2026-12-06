@@ -28,7 +28,10 @@ fn default_interval_minutes() -> u32 {
 
 impl Default for ScheduleConfig {
     fn default() -> Self {
-        Self { enabled: false, interval_minutes: 120 }
+        Self {
+            enabled: false,
+            interval_minutes: 120,
+        }
     }
 }
 
@@ -80,7 +83,7 @@ pub struct LastRun {
 /// Cloudflare DNS 动态发布:把当前最优 IP 更新到一条灰云 A 记录,
 /// 供外部工具/内网 DNS 通过普通 DNS 查询获取优选 IP。
 /// 默认全部留空:域名与 Token 属于用户私有信息,不进源码与默认配置。
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct CfDnsConfig {
     pub enabled: bool,
     /// Cloudflare API Token(建议仅授 Zone.DNS Edit 权限)
@@ -94,19 +97,6 @@ pub struct CfDnsConfig {
     pub last_ip: Option<String>,
     #[serde(default)]
     pub last_at: Option<String>,
-}
-
-impl Default for CfDnsConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            api_token: String::new(),
-            domain: String::new(),
-            zone_id: None,
-            last_ip: None,
-            last_at: None,
-        }
-    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

@@ -12,8 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// GitHub 最新 Release 查询地址
-const RELEASE_API: &str =
-    "https://api.github.com/repos/XIU2/CloudflareSpeedTest/releases/latest";
+const RELEASE_API: &str = "https://api.github.com/repos/XIU2/CloudflareSpeedTest/releases/latest";
 
 /// cfst 在当前平台的文件名(解包/替换时按平台取)
 pub fn cfst_file_name() -> &'static str {
@@ -65,10 +64,11 @@ pub fn latest_release() -> Result<RemoteRelease, String> {
         .set("Accept", "application/vnd.github+json")
         .call()
         .map_err(|e| format!("网络错误:{e}"))?;
-    let v: serde_json::Value = resp
-        .into_json()
-        .map_err(|e| format!("响应解析失败:{e}"))?;
-    let tag = v["tag_name"].as_str().ok_or("响应缺少 tag_name")?.to_string();
+    let v: serde_json::Value = resp.into_json().map_err(|e| format!("响应解析失败:{e}"))?;
+    let tag = v["tag_name"]
+        .as_str()
+        .ok_or("响应缺少 tag_name")?
+        .to_string();
     let version = tag.trim_start_matches('v').to_string();
     let asset_url = v["assets"]
         .as_array()
@@ -79,7 +79,12 @@ pub fn latest_release() -> Result<RemoteRelease, String> {
         })
         .ok_or_else(|| format!("最新版 {tag} 未提供 {want}(官方未发布该平台包)"))?
         .to_string();
-    Ok(RemoteRelease { version, tag, asset_name: want, asset_url })
+    Ok(RemoteRelease {
+        version,
+        tag,
+        asset_name: want,
+        asset_url,
+    })
 }
 
 /// 版本号比较:逐段取数值(非数字后缀截断),段数不齐按 0 补齐(2.3 == 2.3.0)
@@ -95,7 +100,10 @@ pub fn version_cmp(a: &str, b: &str) -> Ordering {
     let (a, b) = (segs(a), segs(b));
     let n = a.len().max(b.len());
     for i in 0..n {
-        let (x, y) = (a.get(i).copied().unwrap_or(0), b.get(i).copied().unwrap_or(0));
+        let (x, y) = (
+            a.get(i).copied().unwrap_or(0),
+            b.get(i).copied().unwrap_or(0),
+        );
         if x != y {
             return x.cmp(&y);
         }
@@ -110,10 +118,7 @@ pub fn parse_version_line(line: &str) -> Option<String> {
         let core = tok.trim_matches(|c: char| !c.is_ascii_alphanumeric());
         let t = core.trim_start_matches('v');
         let dotted = t.matches('.').count() >= 1;
-        if dotted
-            && !t.is_empty()
-            && t.bytes().all(|c| c.is_ascii_digit() || c == b'.')
-        {
+        if dotted && !t.is_empty() && t.bytes().all(|c| c.is_ascii_digit() || c == b'.') {
             let t = t.trim_matches('.');
             if !t.is_empty() {
                 return Some(t.to_string());
@@ -211,10 +216,11 @@ pub fn download(url: &str, dest: &Path, progress: &mut impl FnMut(u64, u64)) -> 
         .set("User-Agent", "cf-hosts-gui")
         .call()
         .map_err(|e| format!("下载失败:{e}"))?;
-    let total: u64 =
-        resp.header("Content-Length").and_then(|s| s.parse().ok()).unwrap_or(0);
-    let mut file =
-        std::fs::File::create(dest).map_err(|e| format!("创建临时文件失败:{e}"))?;
+    let total: u64 = resp
+        .header("Content-Length")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let mut file = std::fs::File::create(dest).map_err(|e| format!("创建临时文件失败:{e}"))?;
     let mut reader = resp.into_reader();
     let mut buf = [0u8; 64 * 1024];
     let mut got = 0u64;
@@ -222,7 +228,8 @@ pub fn download(url: &str, dest: &Path, progress: &mut impl FnMut(u64, u64)) -> 
         match reader.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => {
-                file.write_all(&buf[..n]).map_err(|e| format!("写入临时文件失败:{e}"))?;
+                file.write_all(&buf[..n])
+                    .map_err(|e| format!("写入临时文件失败:{e}"))?;
                 got += n as u64;
                 progress(got, total);
             }
@@ -318,8 +325,7 @@ pub fn fetch_package(
     rel: &RemoteRelease,
     progress: &mut impl FnMut(u64, u64),
 ) -> Result<PathBuf, String> {
-    let tmp = std::env::temp_dir()
-        .join(format!("cf-hosts-gui-update-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("cf-hosts-gui-update-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).map_err(|e| format!("创建临时目录失败:{e}"))?;
     let archive = tmp.join(&rel.asset_name);
@@ -395,17 +401,26 @@ mod tests {
     #[test]
     fn parse_version_line_variants() {
         assert_eq!(parse_version_line("v2.3.5"), Some("2.3.5".into()));
-        assert_eq!(parse_version_line("cfst version v2.4.0"), Some("2.4.0".into()));
+        assert_eq!(
+            parse_version_line("cfst version v2.4.0"),
+            Some("2.4.0".into())
+        );
         assert_eq!(parse_version_line("2.3.5"), Some("2.3.5".into()));
         // cfst -v 首行之后的内容(自检版本联网提示)不应误判出错误版本
         assert_eq!(parse_version_line("检查版本更新中..."), None);
-        assert_eq!(parse_version_line("当前为最新版本 [v2.3.5]!"), Some("2.3.5".into()));
+        assert_eq!(
+            parse_version_line("当前为最新版本 [v2.3.5]!"),
+            Some("2.3.5".into())
+        );
     }
 
     #[test]
     fn parse_local_version_skips_self_check_lines() {
         // v2.3.4 引擎 + 官方已发 v2.3.5:自检行里的 [v2.3.5] 是远端版本,不得误报
-        let only_self_check = ["检查版本更新中...".to_string(), "当前为最新版本 [v2.3.5]!".to_string()];
+        let only_self_check = [
+            "检查版本更新中...".to_string(),
+            "当前为最新版本 [v2.3.5]!".to_string(),
+        ];
         assert_eq!(parse_local_version(only_self_check.into_iter()), None);
         // 版本行与自检行交错(实际竞态输出)
         let mixed = [
@@ -416,7 +431,10 @@ mod tests {
         assert_eq!(parse_local_version(mixed.into_iter()), Some("2.3.4".into()));
         // 正常:版本行在前
         let normal = ["v2.3.5".to_string(), "检查版本更新中...".to_string()];
-        assert_eq!(parse_local_version(normal.into_iter()), Some("2.3.5".into()));
+        assert_eq!(
+            parse_local_version(normal.into_iter()),
+            Some("2.3.5".into())
+        );
     }
 
     #[test]

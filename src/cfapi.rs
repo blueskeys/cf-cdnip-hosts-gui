@@ -29,7 +29,11 @@ fn parse_cf(v: Value) -> Result<Value, String> {
                     .collect()
             })
             .unwrap_or_default();
-        Err(if errs.is_empty() { "Cloudflare 返回未知错误".into() } else { errs.join("; ") })
+        Err(if errs.is_empty() {
+            "Cloudflare 返回未知错误".into()
+        } else {
+            errs.join("; ")
+        })
     }
 }
 
@@ -39,10 +43,11 @@ fn get(token: &str, path: &str) -> Result<Value, String> {
         .set("Authorization", &format!("Bearer {token}"))
         .call();
     match resp {
-        Ok(r) => parse_cf(r.into_json::<Value>().map_err(|e| format!("响应解析失败: {e}"))?),
-        Err(ureq::Error::Status(_, r)) => {
-            parse_cf(r.into_json::<Value>().unwrap_or(Value::Null))
-        }
+        Ok(r) => parse_cf(
+            r.into_json::<Value>()
+                .map_err(|e| format!("响应解析失败: {e}"))?,
+        ),
+        Err(ureq::Error::Status(_, r)) => parse_cf(r.into_json::<Value>().unwrap_or(Value::Null)),
         Err(e) => Err(format!("网络错误: {e}")),
     }
 }
@@ -53,10 +58,11 @@ fn send_json(token: &str, method: &str, path: &str, body: Value) -> Result<Value
         .set("Authorization", &format!("Bearer {token}"))
         .send_json(body);
     match resp {
-        Ok(r) => parse_cf(r.into_json::<Value>().map_err(|e| format!("响应解析失败: {e}"))?),
-        Err(ureq::Error::Status(_, r)) => {
-            parse_cf(r.into_json::<Value>().unwrap_or(Value::Null))
-        }
+        Ok(r) => parse_cf(
+            r.into_json::<Value>()
+                .map_err(|e| format!("响应解析失败: {e}"))?,
+        ),
+        Err(ureq::Error::Status(_, r)) => parse_cf(r.into_json::<Value>().unwrap_or(Value::Null)),
         Err(e) => Err(format!("网络错误: {e}")),
     }
 }
@@ -126,7 +132,10 @@ pub struct CfRecord {
 /// 查询 domain 当前的 A 记录;Ok(None) = 记录不存在(尚未创建)
 pub fn fetch_record(token: &str, zone_id: &str, domain: &str) -> Result<Option<CfRecord>, String> {
     let d = domain.trim().trim_end_matches('.').to_ascii_lowercase();
-    let list = get(token, &format!("/zones/{zone_id}/dns_records?type=A&name={d}"))?;
+    let list = get(
+        token,
+        &format!("/zones/{zone_id}/dns_records?type=A&name={d}"),
+    )?;
     Ok(list
         .as_array()
         .and_then(|a| a.first())
@@ -137,7 +146,11 @@ pub fn fetch_record(token: &str, zone_id: &str, domain: &str) -> Result<Option<C
             updated: rec["modified_on"]
                 .as_str()
                 .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-                .map(|t| t.with_timezone(&chrono::Local).format("%m-%d %H:%M").to_string())
+                .map(|t| {
+                    t.with_timezone(&chrono::Local)
+                        .format("%m-%d %H:%M")
+                        .to_string()
+                })
                 .unwrap_or_default(),
         }))
 }
@@ -147,8 +160,10 @@ pub fn fetch_record(token: &str, zone_id: &str, domain: &str) -> Result<Option<C
 pub fn upsert_record(token: &str, zone_id: &str, domain: &str, ip: &str) -> WriteOutcome {
     let inner = || -> Result<String, String> {
         let d = domain.trim().trim_end_matches('.').to_ascii_lowercase();
-        let list =
-            get(token, &format!("/zones/{zone_id}/dns_records?type=A&name={d}"))?;
+        let list = get(
+            token,
+            &format!("/zones/{zone_id}/dns_records?type=A&name={d}"),
+        )?;
         let existing = list.as_array().and_then(|a| a.first()).cloned();
         let body = json!({
             "type": "A",
@@ -166,7 +181,12 @@ pub fn upsert_record(token: &str, zone_id: &str, domain: &str, ip: &str) -> Writ
                 if old == ip && !was_proxied {
                     return Ok(format!("{d} 的 A 记录已是 {ip}(灰云),无需更新"));
                 }
-                send_json(token, "PUT", &format!("/zones/{zone_id}/dns_records/{id}"), body)?;
+                send_json(
+                    token,
+                    "PUT",
+                    &format!("/zones/{zone_id}/dns_records/{id}"),
+                    body,
+                )?;
                 let mut msg = format!("{d}: {old} → {ip}");
                 if was_proxied {
                     msg.push_str("(已从橙云改为灰云)");
@@ -174,7 +194,12 @@ pub fn upsert_record(token: &str, zone_id: &str, domain: &str, ip: &str) -> Writ
                 Ok(msg)
             }
             None => {
-                send_json(token, "POST", &format!("/zones/{zone_id}/dns_records"), body)?;
+                send_json(
+                    token,
+                    "POST",
+                    &format!("/zones/{zone_id}/dns_records"),
+                    body,
+                )?;
                 Ok(format!("已为 {d} 创建灰云 A 记录 → {ip}"))
             }
         }

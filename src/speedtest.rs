@@ -34,7 +34,12 @@ pub enum SpeedtestEvent {
     Stage(String),
     /// 阶段进度(phase 0=延迟 1=下载):cfst 进度条在管道模式下无换行,
     /// 按 "N / M [...] 备注" 渲染序列解析,取最新一次
-    Progress { phase: u8, done: u32, total: u32, note: String },
+    Progress {
+        phase: u8,
+        done: u32,
+        total: u32,
+        note: String,
+    },
     Line(String),
     Done(Vec<SpeedtestResult>),
     Failed(String),
@@ -179,7 +184,10 @@ fn run_once(cfg: &Config, emit: &mut impl FnMut(SpeedtestEvent)) -> Result<(), S
         cfst.file_name().unwrap_or_default().to_string_lossy()
     )));
     let mut cmd = Command::new(&cfst);
-    cmd.args(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.args(&args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     // cfst 是控制台程序:GUI(窗口子系统)拉起时必须 CREATE_NO_WINDOW,否则会弹控制台窗口
     #[cfg(windows)]
     {
@@ -239,7 +247,12 @@ fn run_once(cfg: &Config, emit: &mut impl FnMut(SpeedtestEvent)) -> Result<(), S
                     }
                     if let Some((done, total, note)) = parse_progress(&clean) {
                         // 兼容未来 cfst 把进度条挪回 stdout
-                        emit(SpeedtestEvent::Progress { phase, done, total, note });
+                        emit(SpeedtestEvent::Progress {
+                            phase,
+                            done,
+                            total,
+                            note,
+                        });
                     } else {
                         emit(SpeedtestEvent::Line(clean));
                     }
@@ -248,7 +261,12 @@ fn run_once(cfg: &Config, emit: &mut impl FnMut(SpeedtestEvent)) -> Result<(), S
             Raw::Err(b) => {
                 err_buf.push_str(&String::from_utf8_lossy(&b));
                 if let Some((done, total, note)) = parse_progress(err_buf.trim()) {
-                    emit(SpeedtestEvent::Progress { phase, done, total, note });
+                    emit(SpeedtestEvent::Progress {
+                        phase,
+                        done,
+                        total,
+                        note,
+                    });
                 }
                 // 防御性截断:阶段渲染约 2~4KB,异常增长时只留尾部
                 if err_buf.len() > 64 * 1024 {
@@ -259,10 +277,15 @@ fn run_once(cfg: &Config, emit: &mut impl FnMut(SpeedtestEvent)) -> Result<(), S
         }
     }
 
-    let status = child.wait().map_err(|e| format!("等待 cfst 退出失败: {e}"))?;
+    let status = child
+        .wait()
+        .map_err(|e| format!("等待 cfst 退出失败: {e}"))?;
     finished.store(true, Ordering::SeqCst);
     if !status.success() {
-        return Err(format!("cfst 异常退出(exit={})", status.code().unwrap_or(-1)));
+        return Err(format!(
+            "cfst 异常退出(exit={})",
+            status.code().unwrap_or(-1)
+        ));
     }
     let mut results = parse_csv(&out)?;
     if results.is_empty() {
@@ -282,7 +305,11 @@ enum Raw {
 }
 
 /// 读线程:把流按块灌入 channel,EOF/断开即退出
-fn pump_stream<R: Read + Send + 'static>(mut stream: R, err: bool, tx: std::sync::mpsc::Sender<Raw>) {
+fn pump_stream<R: Read + Send + 'static>(
+    mut stream: R,
+    err: bool,
+    tx: std::sync::mpsc::Sender<Raw>,
+) {
     std::thread::spawn(move || {
         let mut chunk = [0u8; 8192];
         loop {
@@ -290,7 +317,11 @@ fn pump_stream<R: Read + Send + 'static>(mut stream: R, err: bool, tx: std::sync
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
                     let bytes = chunk[..n].to_vec();
-                    let msg = if err { Raw::Err(bytes) } else { Raw::Out(bytes) };
+                    let msg = if err {
+                        Raw::Err(bytes)
+                    } else {
+                        Raw::Out(bytes)
+                    };
                     if tx.send(msg).is_err() {
                         break;
                     }
@@ -377,7 +408,10 @@ pub fn parse_csv(path: &Path) -> Result<Vec<SpeedtestResult>, String> {
         if line.is_empty() {
             continue;
         }
-        let cols: Vec<&str> = line.split(',').map(|c| c.trim().trim_matches('"')).collect();
+        let cols: Vec<&str> = line
+            .split(',')
+            .map(|c| c.trim().trim_matches('"'))
+            .collect();
         if i == 0 || cols[0].contains("IP") {
             continue; // 表头
         }
@@ -434,7 +468,10 @@ mod tests {
         let raw = "0 / 320 [_____] 可用:   0   3 / 320 [ __] 可用: 3  22 / 320 [--↙__] 可用: 22  ";
         assert_eq!(parse_progress(raw), Some((22, 320, "可用: 22".to_string())));
         // 单次渲染
-        assert_eq!(parse_progress("22 / 40 [----] 可用: 4 "), Some((22, 40, "可用: 4".to_string())));
+        assert_eq!(
+            parse_progress("22 / 40 [----] 可用: 4 "),
+            Some((22, 40, "可用: 4".to_string()))
+        );
     }
 
     #[test]
@@ -444,7 +481,10 @@ mod tests {
             parse_progress("开始延迟测速（模式：TCP, 端口：443, 范围：0 ~ 9999 ms, 丢包：1.00)"),
             None
         );
-        assert_eq!(parse_progress("完整测速结果（延迟测速 + 下载测速）已写入 CSV 文件: C:/x/result.csv"), None);
+        assert_eq!(
+            parse_progress("完整测速结果（延迟测速 + 下载测速）已写入 CSV 文件: C:/x/result.csv"),
+            None
+        );
     }
 
     /// 真实端到端:10 个 IP 跑一次 cfst(-dd 只测延迟,约 15 秒),
@@ -473,7 +513,7 @@ mod tests {
         .unwrap();
         let cfg = crate::config::Config {
             speedtest: crate::config::SpeedtestConfig {
-                cfst_path: Some(cfst.into()),
+                cfst_path: Some(cfst),
                 ip_file: tiny.to_string_lossy().into_owned(),
                 max_latency_ms: 0,
                 min_speed_mb: 0.0,
@@ -493,15 +533,27 @@ mod tests {
         let mut got = 0;
         let mut max_done = 0;
         while let Ok(ev) = rx.try_recv() {
-            if let SpeedtestEvent::Progress { phase, done, total, note } = ev {
+            if let SpeedtestEvent::Progress {
+                phase,
+                done,
+                total,
+                note,
+            } = ev
+            {
                 got += 1;
                 assert_eq!(phase, 0, "-dd 模式应只有延迟阶段");
                 assert!(total > 0 && done <= total);
                 max_done = max_done.max(done);
-                assert!(note.contains("可用") || note.is_empty(), "备注应为可用计数或空: {note}");
+                assert!(
+                    note.contains("可用") || note.is_empty(),
+                    "备注应为可用计数或空: {note}"
+                );
             }
         }
-        assert!(got >= 2, "应实时收到多个 Progress 事件(而非仅阶段结束一次),实际 {got}");
+        assert!(
+            got >= 2,
+            "应实时收到多个 Progress 事件(而非仅阶段结束一次),实际 {got}"
+        );
         assert!(max_done > 0);
     }
 }

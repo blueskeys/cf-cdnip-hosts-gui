@@ -31,7 +31,10 @@ impl Logger {
         let _ = fs::create_dir_all(&dir);
         let file_path = dir.join(format!("{}.log", Local::now().format("%Y-%m-%d")));
         Logger {
-            inner: Arc::new(Mutex::new(LoggerInner { file_path, mem: Vec::new() })),
+            inner: Arc::new(Mutex::new(LoggerInner {
+                file_path,
+                mem: Vec::new(),
+            })),
         }
     }
 
@@ -48,7 +51,11 @@ impl Logger {
             let drop = g.mem.len() - 2000;
             g.mem.drain(0..drop);
         }
-        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&g.file_path) {
+        if let Ok(mut f) = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&g.file_path)
+        {
             let _ = writeln!(
                 f,
                 "{} [{}] {}",

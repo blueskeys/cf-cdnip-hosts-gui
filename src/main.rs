@@ -118,14 +118,18 @@ fn run_auto() {
         log.warn("域名列表为空,跳过 hosts 写入");
         std::process::exit(0);
     }
-    let job = WriteJob { mode: WriteMode::Replace, entries, meta: meta_line(&best) };
+    let job = WriteJob {
+        mode: WriteMode::Replace,
+        entries,
+        meta: meta_line(&best),
+    };
 
     let outcome = if privilege::is_elevated() {
         hosts::apply_job(&job)
     } else {
-        // 正常应注册为最高权限计划任务;手动跑 --auto 时弹一次 UAC
+        // 内置定时器无需提权运行;手动跑 --auto 且未提权时弹一次 UAC
         log.warn("未以管理员运行,尝试 UAC 提权写入…");
-        privilege::elevate_write_hosts(&job).unwrap_or_else(|e| WriteOutcome::fail(e))
+        privilege::elevate_write_hosts(&job).unwrap_or_else(WriteOutcome::fail)
     };
 
     if outcome.ok {
@@ -138,8 +142,7 @@ fn run_auto() {
         // 纯 HTTPS 调用,失败不影响 hosts 结果,只记录日志。
         if cfg.cf_dns.enabled {
             let token = cfg.cf_dns.api_token.trim().to_string();
-            let domain =
-                cfg.cf_dns.domain.trim().trim_end_matches('.').to_string();
+            let domain = cfg.cf_dns.domain.trim().trim_end_matches('.').to_string();
             if !token.is_empty() && !domain.is_empty() {
                 let zone = match &cfg.cf_dns.zone_id {
                     Some(z) => Some(z.clone()),
@@ -194,7 +197,11 @@ fn helper_with_outcome(job_path: Option<&String>, f: HelperFn) {
             let _ = std::fs::write(&rp, json);
         }
     }
-    println!("[helper] {} | {}", if outcome.ok { "OK" } else { "FAIL" }, outcome.message);
+    println!(
+        "[helper] {} | {}",
+        if outcome.ok { "OK" } else { "FAIL" },
+        outcome.message
+    );
     std::process::exit(if outcome.ok { 0 } else { 1 });
 }
 
@@ -237,5 +244,3 @@ fn update_cfst_helper(src: Option<&String>, target: Option<&String>) {
         }
     }
 }
-
-
