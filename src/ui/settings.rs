@@ -1,10 +1,10 @@
-//! 设置页(测速引擎 / 软件更新 / 测速参数 / Cloudflare DNS / 自动更新 / 窗口与托盘)
+//! 设置页(三页签:更新 / 测速 / 系统)
 
-use crate::app::{Act, CfApp, CfRecordView, EngineState, SelfUpdateState};
+use crate::app::{Act, CfApp, CfRecordView, EngineState, SelfUpdateState, SettingsTab};
 use crate::scheduler::parse_local_dt;
 use crate::theme::pal;
 use crate::ui::widgets::{
-    card, elev_note, form_row, page_header, styled_button, BtnSize, BtnStyle,
+    card, elev_note, form_row, page_header, seg_tab, styled_button, BtnSize, BtnStyle,
 };
 use eframe::egui;
 use eframe::egui::RichText;
@@ -14,9 +14,55 @@ impl CfApp {
         let p = pal(ui);
         page_header(ui, "设置", "SETTINGS", "");
 
-        // 设置项较多:卡片整体放进垂直滚动区,「保存设置」固定在底部
+        // 内嵌三页签:更新 / 测速 / 系统
+        ui.horizontal(|ui| {
+            if seg_tab(ui, "更新", self.settings_tab == SettingsTab::Update) {
+                self.settings_tab = SettingsTab::Update;
+            }
+            ui.add_space(4.0);
+            if seg_tab(ui, "测速", self.settings_tab == SettingsTab::Speedtest) {
+                self.settings_tab = SettingsTab::Speedtest;
+            }
+            ui.add_space(4.0);
+            if seg_tab(ui, "系统", self.settings_tab == SettingsTab::System) {
+                self.settings_tab = SettingsTab::System;
+            }
+        });
+        // 页签条基线
+        let (line_rect, _) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+        ui.painter()
+            .rect_filled(line_rect, egui::Rounding::same(0.0), p.border);
+        ui.add_space(8.0);
+
+        // 按当前页签渲染对应卡片
+        match self.settings_tab {
+            SettingsTab::Update => self.ui_settings_update(ui, acts),
+            SettingsTab::Speedtest => self.ui_settings_speedtest(ui, acts),
+            SettingsTab::System => self.ui_settings_system(ui, acts),
+        }
+
+        ui.add_space(10.0);
+        if styled_button(
+            ui,
+            "保存设置",
+            None,
+            BtnStyle::Primary,
+            BtnSize::Normal,
+            true,
+            "",
+        )
+        .clicked()
+        {
+            acts.push(Act::SaveConfig);
+        }
+    }
+
+    /// 更新页签:测速引擎 + 软件更新
+    fn ui_settings_update(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
+        let p = pal(ui);
         egui::ScrollArea::vertical()
-            .id_source("settings_scroll")
+            .id_source("settings_update_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
         card(ui, |ui| {
@@ -296,8 +342,16 @@ impl CfApp {
                 .color(p.muted_fg),
             );
         });
-        ui.add_space(8.0);
+            });
+    }
 
+    /// 测速页签:测速参数 + Cloudflare DNS
+    fn ui_settings_speedtest(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
+        let p = pal(ui);
+        egui::ScrollArea::vertical()
+            .id_source("settings_speedtest_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
         card(ui, |ui| {
             ui.label(RichText::new("测速参数").strong());
             ui.add_space(4.0);
@@ -349,8 +403,6 @@ impl CfApp {
         card(ui, |ui| {
             ui.label(RichText::new("Cloudflare DNS 动态发布").strong());
             ui.add_space(4.0);
-            // 标签列定宽(以最宽的「启用动态发布:」为准),各行内容起始 x 对齐;
-            // 行高取行内最高控件(按钮 32 / TextEdit ~24),整行垂直居中
             const DNS_LABEL_W: f32 = 100.0;
             form_row(ui, "启用动态发布:", DNS_LABEL_W, 24.0, |ui| {
                 ui.checkbox(&mut self.cfg.cf_dns.enabled, "");
@@ -421,7 +473,6 @@ impl CfApp {
                         ui.label(RichText::new("无 A 记录(尚未创建)").color(p.warn));
                     }
                     CfRecordView::Live(r) => {
-                        // 橙云意味着 A 值不对外生效,提醒回灰云
                         let (cloud, color) =
                             if r.proxied { ("橙云", p.warn) } else { ("灰云", p.ok) };
                         ui.label(
@@ -467,8 +518,16 @@ impl CfApp {
                 .color(p.muted_fg),
             );
         });
-        ui.add_space(8.0);
+            });
+    }
 
+    /// 系统页签:自动更新 + 窗口与托盘
+    fn ui_settings_system(&mut self, ui: &mut egui::Ui, _acts: &mut Vec<Act>) {
+        let p = pal(ui);
+        egui::ScrollArea::vertical()
+            .id_source("settings_system_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
         card(ui, |ui| {
             ui.label(RichText::new("自动更新(内置定时器)").strong());
             ui.add_space(4.0);
@@ -489,7 +548,6 @@ impl CfApp {
             form_row(ui, "上次更新:", SCHED_LABEL_W, 22.0, |ui| {
                 match self.cfg.last_run.at.as_deref().and_then(parse_local_dt) {
                     Some(t) => {
-                        // 当天只显时刻,跨天补日期
                         let f = if t.date_naive() == chrono::Local::now().date_naive() {
                             "%H:%M"
                         } else {
@@ -507,7 +565,6 @@ impl CfApp {
                 if !self.cfg.schedule.enabled {
                     ui.label(RichText::new("未启用").weak());
                 } else if self.cfg.domains.is_empty() {
-                    // 域名为空时 maybe_auto_run 直接跳过:如实显示,避免"看起来要跑"
                     ui.label(RichText::new("不会执行(域名列表为空)").color(p.warn));
                 } else {
                     match self.last_auto_at {
@@ -516,7 +573,6 @@ impl CfApp {
                                 + chrono::Duration::minutes(
                                     self.cfg.schedule.interval_minutes.max(1) as i64,
                                 );
-                            // 间隔可设到 7 天:跨天时只显 HH:MM 会误导读
                             let f = if next.date_naive() == chrono::Local::now().date_naive() {
                                 "%H:%M"
                             } else {
@@ -570,19 +626,5 @@ impl CfApp {
             );
         });
             });
-        ui.add_space(10.0);
-        if styled_button(
-            ui,
-            "保存设置",
-            None,
-            BtnStyle::Primary,
-            BtnSize::Normal,
-            true,
-            "",
-        )
-        .clicked()
-        {
-            acts.push(Act::SaveConfig);
-        }
     }
 }

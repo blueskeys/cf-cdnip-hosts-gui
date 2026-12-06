@@ -180,6 +180,14 @@ pub(crate) enum ResultsTab {
     Output,
 }
 
+/// 设置页内嵌页签:更新 / 测速 / 系统
+#[derive(PartialEq, Clone, Copy)]
+pub(crate) enum SettingsTab {
+    Update,
+    Speedtest,
+    System,
+}
+
 /// cfst 阶段进度(phase 0=延迟 1=下载;note 如 "可用: 55")
 pub(crate) struct ProgInfo {
     pub(crate) phase: u8,
@@ -217,6 +225,8 @@ pub struct CfApp {
     pub(crate) cf_record: CfRecordView,
     /// 测速结果页内嵌页签
     pub(crate) results_tab: ResultsTab,
+    /// 设置页内嵌页签
+    pub(crate) settings_tab: SettingsTab,
     /// 空闲计时起点与工作集修剪标记(空闲内存优化)
     idle_since: Instant,
     /// 测速阶段进度(来自 cfst 进度条解析);None = 无进度数据(显示活跃动画)
@@ -305,6 +315,7 @@ impl CfApp {
             ui_cf_token,
             cf_record,
             results_tab: ResultsTab::List,
+            settings_tab: SettingsTab::Update,
             idle_since: Instant::now(),
             ws_trimmed: false,
             prog: None,
