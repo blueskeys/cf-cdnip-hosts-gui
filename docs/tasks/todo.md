@@ -17,7 +17,7 @@
 
 ## 任务 1：新增 `ci.yml`（push/PR 触发）
 
-- [ ] 新建 `.github/workflows/ci.yml`：
+- [x] 新建 `.github/workflows/ci.yml`：
   - 触发：`push`（master）+ `pull_request`
   - 步骤：`cargo fmt --check` → `cargo clippy -- -D warnings` → `cargo test`
   - 平台：仅 ubuntu-latest（快、够用；三平台矩阵留给 release.yml）
@@ -26,17 +26,17 @@
 
 ## 任务 2：release.yml 打包附带 arm64/macOS 的 cfst
 
-- [ ] 修正过时注释（`release.yml:26`、`:112`、`:135`）：cfst v2.3.5 三平台均有 arm64 资产
-- [ ] Windows/Linux job：按 `matrix.target` 选择 `cfst_{os}_{amd64|arm64}` 资产下载
-- [ ] macOS job：新增下载 `cfst_darwin_{amd64|arm64}.zip` 并随包分发
-- [ ] 确认 deb/rpm 打包路径（`/usr/share/cf-hosts-gui/bin/cfst`）对 arm64 同样生效
+- [x] 修正过时注释（`release.yml:26`、`:112`、`:135`）：cfst v2.3.5 三平台均有 arm64 资产
+- [x] Windows/Linux job：按 `matrix.target` 选择 `cfst_{os}_{amd64|arm64}` 资产下载
+- [x] macOS job：新增下载 `cfst_darwin_{amd64|arm64}.zip` 并随包分发
+- [x] 确认 deb/rpm 打包路径（`/usr/share/cf-hosts-gui/bin/cfst`）对 arm64 同样生效
 - **验证**：打一个测试 tag，检查 6 个产物（3 OS × 2 arch）都含 cfst；`cfst_update.rs` 的在线更新逻辑不动（已正确处理 arm64）
 
 ## 任务 3：小问题清理
 
-- [ ] `main.rs:126` 注释「正常应注册为最高权限计划任务」→ 改为内置定时器时代的准确说法
-- [ ] `design-system/cf-hosts-gui/MASTER.md`：Category 改为网络工具类；删除对不存在的 `design-system/pages/` 的引用（或确认该目录是否该建）
-- [ ] `app.rs:1284` 调度信号 `Mutex.lock().unwrap()`：持锁线程 panic 会毒化锁连带 panic 调度线程 → 改为 `unwrap_or_else(|e| e.into_inner())` 或 `if let Ok`（影响小，顺手处理）
+- [x] `main.rs:126` 注释「正常应注册为最高权限计划任务」→ 改为内置定时器时代的准确说法
+- [x] `design-system/cf-hosts-gui/MASTER.md`：Category 改为网络工具类；删除对不存在的 `design-system/pages/` 的引用（或确认该目录是否该建）
+- [x] `app.rs:1284` 调度信号 `Mutex.lock().unwrap()`：持锁线程 panic 会毒化锁连带 panic 调度线程 → 改为 `unwrap_or_else(|e| e.into_inner())` 或 `if let Ok`（影响小，顺手处理）
 - **验证**：`cargo test` 全过；`--selftest` 18 项全过
 
 ## 任务 4：拆分 `app.rs`（3424 行）
@@ -59,9 +59,9 @@ src/
   theme.rs        # Palette / pal / apply_visuals / setup_fonts
 ```
 
-- [ ] 按上述结构逐块搬移（纯移动，不改逻辑），每搬一块跑一次 `cargo test`
-- [ ] 对外接口不变：`main.rs` / `tray.rs` / `selftest.rs` 引用的 `app::run_gui` / `app::icon_rgba` / `app::png_encode_rgba` 保持可用（re-export 或改引用路径）
-- [ ] 拆完后 `cargo clippy -D warnings` 零警告
+- [x] 按上述结构逐块搬移（纯移动，不改逻辑），每搬一块跑一次 `cargo test`
+- [x] 对外接口不变：`main.rs` / `tray.rs` / `selftest.rs` 引用的 `app::run_gui` / `app::icon_rgba` / `app::png_encode_rgba` 保持可用（re-export 或改引用路径）
+- [x] 拆完后 `cargo clippy -D warnings` 零警告
 - **验证**：`cargo test` 9 项 + `--selftest` 18 项全过；手动启动 GUI 各页面正常渲染
 - **注意**：这是纯机械移动，diff 大但逻辑零变更；建议单独一个 commit，便于 review 与回滚
 
@@ -84,4 +84,11 @@ src/
 
 ## Review
 
-（实施完成后填写）
+（2026-12-06 实施完成，任务 1–4 已交付）
+
+- **任务 1**（commit `217461a`）：新增 `ci.yml`（push/PR 触发，fmt --check + clippy -D warnings + test，ubuntu-latest）；本地补装 clippy/rustfmt 组件后跑通。
+- **任务 2**（commit `217461a`）：release.yml 三平台按架构选 cfst 资产（含 macOS arm64），过时注释修正。
+- **任务 3**（commit `217461a`）：main.rs 注释、MASTER.md Category、Mutex 毒化处理（`unwrap_or_else(|e| e.into_inner())`）。
+- **任务 4**（commit `6358c5d`）：app.rs 3672 行拆为 14 个文件 —— `theme.rs`（token/visuals/字体）、`icons.rs`（矢量图标/PNG 编码）、`scheduler.rs`（内置定时器）、`ui/`（mod.rs 页面分发 + 5 页 + widgets 公共控件）；app.rs 只留 CfApp 状态、事件泵、动作处理、ui_update 入口与 run_gui。纯机械移动，逻辑零变更；外部引用（tray.rs/selftest.rs/main.rs）改为直接指向新模块路径而非 re-export。验证：`cargo clippy --all-targets -D warnings` 零警告、`cargo test` 9 项 + `--selftest` 18 项全过。
+- **任务 5**（eframe 0.27 → 0.31）：未开始，单独排期。注意 Linux 下 winit/x11rb 版本需与 eframe 依赖图对齐。
+- **经验**：拆分时先做可见性分析（哪些类型/字段/方法需要 pub(crate)）再动手，一次编译即收敛；`cargo fmt` 放在 clippy 之前跑可避免格式 diff 干扰 clippy 输出。
