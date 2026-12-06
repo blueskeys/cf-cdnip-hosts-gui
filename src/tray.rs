@@ -338,7 +338,7 @@ pub fn init(ctx: &egui::Context) -> Result<(), String> {
     menu.append(&show).map_err(|e| e.to_string())?;
     menu.append(&quit).map_err(|e| e.to_string())?;
 
-    let icon = tray_icon::Icon::from_rgba(crate::app::icon_rgba_64(), 64, 64)
+    let icon = tray_icon::Icon::from_rgba(crate::icons::icon_rgba_64(), 64, 64)
         .map_err(|e| e.to_string())?;
     let tray = TrayIconBuilder::new()
         .with_menu(Box::new(menu))

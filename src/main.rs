@@ -10,11 +10,15 @@ mod cfapi;
 mod cfst_update;
 mod config;
 mod hosts;
+mod icons;
 mod logger;
 mod privilege;
+mod scheduler;
 mod selftest;
 mod speedtest;
+mod theme;
 mod tray;
+mod ui;
 
 use config::{Config, LastRun};
 use hosts::{HostsEntry, WriteJob, WriteMode, WriteOutcome};
@@ -48,7 +52,7 @@ fn gen_icons(dir: Option<&String>) {
         std::process::exit(2);
     }
     for &size in &[16u32, 22, 32, 48, 64, 128, 256] {
-        let png = app::png_encode_rgba(size, size, &app::icon_rgba(size));
+        let png = icons::png_encode_rgba(size, size, &icons::icon_rgba(size));
         let path = Path::new(dir).join(format!("cf-hosts-gui-{size}.png"));
         if let Err(e) = std::fs::write(&path, &png) {
             eprintln!("写入 {} 失败: {e}", path.display());

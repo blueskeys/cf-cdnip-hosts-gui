@@ -144,7 +144,7 @@ pub fn checks() -> Vec<(&'static str, bool)> {
 
     // --- 8. 程序图标:多尺寸原生绘制(圆角外透明)+ PNG 编码(desktop 图标用) ---
     {
-        let rgba = crate::app::icon_rgba(64);
+        let rgba = crate::icons::icon_rgba(64);
         let mid = (32 * 64 + 32) * 4;
         v.push((
             "图标绘制(64px 圆角透明/中心不透明)",
@@ -154,12 +154,12 @@ pub fn checks() -> Vec<(&'static str, bool)> {
                 && (rgba[mid..mid + 4] == [255, 255, 255, 255]
                     || rgba[mid..mid + 4] == [0x22, 0xC5, 0x5E, 255]),
         ));
-        let small = crate::app::icon_rgba(16);
+        let small = crate::icons::icon_rgba(16);
         v.push((
             "图标多尺寸缩放(16px)",
             small.len() == 16 * 16 * 4 && small[3] == 0 && small[(15 * 16 + 15) * 4 + 3] == 0,
         ));
-        let png = crate::app::png_encode_rgba(64, 64, &rgba);
+        let png = crate::icons::png_encode_rgba(64, 64, &rgba);
         v.push((
             "PNG 编码(签名 + IHDR 尺寸)",
             png.len() > 100
@@ -232,11 +232,11 @@ pub fn checks() -> Vec<(&'static str, bool)> {
     {
         // 从未执行(last=0)→ 启用后首轮必触发;未到间隔 → 不触发;超间隔 → 触发;
         // 间隔下限钳制(0 分钟按 1 分钟算)
-        let ok = crate::app::sched_due(0, 1000, 30)
-            && !crate::app::sched_due(1000 - 60 * 29, 1000, 30)
-            && crate::app::sched_due(1000 - 60 * 30, 1000, 30)
-            && crate::app::sched_due(1000 - 60, 1000, 0)
-            && !crate::app::sched_due(1000 - 59, 1000, 0);
+        let ok = crate::scheduler::sched_due(0, 1000, 30)
+            && !crate::scheduler::sched_due(1000 - 60 * 29, 1000, 30)
+            && crate::scheduler::sched_due(1000 - 60 * 30, 1000, 30)
+            && crate::scheduler::sched_due(1000 - 60, 1000, 0)
+            && !crate::scheduler::sched_due(1000 - 59, 1000, 0);
         v.push(("内置定时器到点判定(sched_due)", ok));
     }
 
