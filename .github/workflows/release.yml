@@ -53,7 +53,7 @@ jobs:
       # windows-latest 自带 VS 生成工具(MSVC 工具链,windows-sys/winresource 直接可用)
       - uses: dtolnay/rust-toolchain@stable
 
-      - name: Install Linux build deps
+      - name: Install Linux build deps (apt update)
         if: runner.os == 'Linux'
         run: |
           if [ -n "${{ matrix.target }}" ]; then
@@ -63,12 +63,19 @@ jobs:
             sudo dpkg --add-architecture arm64
             sudo sed -i 's|^deb |deb [arch=amd64] |; s|^deb-src |deb-src [arch=amd64] |' /etc/apt/sources.list
             echo "deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports jammy main universe" | sudo tee /etc/apt/sources.list.d/arm64-ports.list
-            sudo apt-get update
-            sudo apt-get install -y gcc-aarch64-linux-gnu libwayland-dev:arm64 libxkbcommon-dev:arm64 libx11-dev:arm64 libxcb1-dev:arm64
-          else
-            sudo apt-get update
-            sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev
           fi
+          # 失败时把 apt 输出尾部写进 annotation(日志端点要 admin 权限,annotation 可读)
+          out=$(sudo apt-get update 2>&1) || { echo "::error::apt update: $(printf '%s' "$out" | tail -4 | tr '\n' ' ')"; exit 1; }
+
+      - name: Install Linux build deps (apt install)
+        if: runner.os == 'Linux'
+        run: |
+          if [ -n "${{ matrix.target }}" ]; then
+            pkgs="gcc-aarch64-linux-gnu libwayland-dev:arm64 libxkbcommon-dev:arm64 libx11-dev:arm64 libxcb1-dev:arm64"
+          else
+            pkgs="libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev"
+          fi
+          out=$(sudo apt-get install -y $pkgs 2>&1) || { echo "::error::apt install: $(printf '%s' "$out" | tail -6 | tr '\n' ' ')"; exit 1; }
 
       - uses: Swatinem/rust-cache@v2 # 缓存 ~/.cargo 与 target,二次构建快数倍
         with:
