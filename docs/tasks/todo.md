@@ -91,4 +91,5 @@ src/
 - **任务 3**（commit `217461a`）：main.rs 注释、MASTER.md Category、Mutex 毒化处理（`unwrap_or_else(|e| e.into_inner())`）。
 - **任务 4**（commit `6358c5d`）：app.rs 3672 行拆为 14 个文件 —— `theme.rs`（token/visuals/字体）、`icons.rs`（矢量图标/PNG 编码）、`scheduler.rs`（内置定时器）、`ui/`（mod.rs 页面分发 + 5 页 + widgets 公共控件）；app.rs 只留 CfApp 状态、事件泵、动作处理、ui_update 入口与 run_gui。纯机械移动，逻辑零变更；外部引用（tray.rs/selftest.rs/main.rs）改为直接指向新模块路径而非 re-export。验证：`cargo clippy --all-targets -D warnings` 零警告、`cargo test` 9 项 + `--selftest` 18 项全过。
 - **任务 5**（eframe 0.27 → 0.31）：未开始，单独排期。注意 Linux 下 winit/x11rb 版本需与 eframe 依赖图对齐。
+- **完整测试**（2026-12-06，拆分后全量回归）：`cargo fmt --check`、`clippy --all-targets -D warnings` 零警告、`cargo test` 9 项、`--selftest` 18 项、release 构建全过；GUI 冒烟：四页渲染正常、关窗进托盘后进程存活、`--gen-icons` 产出 7 张 PNG。两个疑点均排除：① `--auto` 报「未找到 cfst.exe」为拆分前既有问题（pre-split worktree 复现一致，dev 构建 exe 目录旁无 cfst）；② 调度器静默为预期行为（配置 interval=240 分钟、上次执行 16:31 → 下次 20:31 到点，16:28 的触发记录证明机制正常）。唯一未覆盖：测速按钮的点击（Wayland 焦点限制，cua-driver 点击不落入后台窗口），该链路由单元测试 `real_speedtest_emits_progress_events` 覆盖。结论：拆分零回归。
 - **经验**：拆分时先做可见性分析（哪些类型/字段/方法需要 pub(crate)）再动手，一次编译即收敛；`cargo fmt` 放在 clippy 之前跑可避免格式 diff 干扰 clippy 输出。
