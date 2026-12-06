@@ -62,11 +62,11 @@ jobs:
             # arm64 索引而 404(update 退出码 100)
             sudo dpkg --add-architecture arm64
             sudo sed -i 's|^deb |deb [arch=amd64] |; s|^deb-src |deb-src [arch=amd64] |' /etc/apt/sources.list
-            cat <<'EOF' | sudo tee /etc/apt/sources.list.d/arm64-ports.list >/dev/null
-deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports jammy main restricted universe multiverse
-deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports jammy-updates main restricted universe multiverse
-deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports jammy-security main restricted universe multiverse
-EOF
+            printf '%s\n' \
+              "deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports jammy main restricted universe multiverse" \
+              "deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports jammy-updates main restricted universe multiverse" \
+              "deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports jammy-security main restricted universe multiverse" \
+              | sudo tee /etc/apt/sources.list.d/arm64-ports.list >/dev/null
           fi
           # 失败时把 apt 输出尾部写进 annotation(日志端点要 admin 权限,annotation 可读)
           out=$(sudo apt-get update 2>&1) || { echo "::error::apt update: $(printf '%s' "$out" | tail -8 | tr '\n' ' ')"; exit 1; }
