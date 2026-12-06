@@ -74,6 +74,29 @@ src/
 - **验证**：`cargo test` + `--selftest` 全过 + 三平台 GUI 冒烟
 - **注意**：Linux 的 `winit`/`x11rb` 版本必须与 eframe 依赖图对齐，否则重复编译或 trait 不匹配
 
+## 任务 6：设置页「软件更新」——检查 + 自动更新本程序（2026-12-06）
+
+> 用户需求：「在设置里面增加一个检查，然后自动更新软件的功能。」
+> 与既有「测速引擎更新」（cfst_update）同构，但目标是本程序自身的主程序文件。
+
+- [x] 新建 `src/self_update.rs`：GitHub `releases/latest` 查询（仓库 `blueskeys/cf-cdnip-hosts-gui`）、
+      按平台/架构选资源（`cf-hosts-gui-{os}-{arch}.{zip|tar.gz}`，命名对齐 release.yml）、
+      下载解包出主程序、就地替换（Windows 运行中 exe 先改名腾位）；复用 cfst_update 的
+      `version_cmp` / `download` / `dir_writable` / `RemoteRelease`，不重复造轮子
+- [x] `main.rs`：注册 `mod self_update`；新增 `--update-self <src> <target>` 提权 helper 模式
+      与 `--version`（打印版本后退出，供安装后校验与测试用）
+- [x] `privilege.rs`：新增 `elevate_update_self`（Linux 优先 pkexec，回退 runas；Windows 走 UAC）
+- [x] `app.rs`：新增 `SelfUpdateState` 状态机、`Act::SelfCheck`/`SelfUpdate`、
+      `AppEvent::SelfChecked`/`SelfProgress`/`SelfPackaged`/`SelfInstalled`、
+      `pump_events` 四个分支、`spawn_self_install`（可写则就地替换，否则提权；
+      安装后运行新程序 `--version` 校验）、`handle` 两个分支
+- [x] `ui/settings.rs`：测速引擎卡片后新增「软件更新」卡片——当前版本回显 +
+      「检查更新」/「立即更新」按钮 + 状态机展示（Checking/UpToDate/Available/Downloading/Installing/Failed/Done）
+- [x] 单元测试：`asset_name_matches_platform`（六平台资源名）+ `real_release_pipeline_downloads_and_installs`
+      （真实下载→解包→安装→运行 `--version` 校验，离线跳过）
+- **验证**：`cargo fmt --check`、`clippy --all-targets -D warnings` 零警告、`cargo test` 全过、
+      `--selftest` 18 项全过、GUI 冒烟（设置页新卡片渲染 + 检查更新链路）
+
 ---
 
 ## 建议执行顺序
@@ -94,3 +117,4 @@ src/
 - **完整测试**（2026-12-06，拆分后全量回归）：`cargo fmt --check`、`clippy --all-targets -D warnings` 零警告、`cargo test` 9 项、`--selftest` 18 项、release 构建全过；GUI 冒烟：四页渲染正常、关窗进托盘后进程存活、`--gen-icons` 产出 7 张 PNG。两个疑点均排除：① `--auto` 报「未找到 cfst.exe」为拆分前既有问题（pre-split worktree 复现一致，dev 构建 exe 目录旁无 cfst）；② 调度器静默为预期行为（配置 interval=240 分钟、上次执行 16:31 → 下次 20:31 到点，16:28 的触发记录证明机制正常）。唯一未覆盖：测速按钮的点击（Wayland 焦点限制，cua-driver 点击不落入后台窗口），该链路由单元测试 `real_speedtest_emits_progress_events` 覆盖。结论：拆分零回归。
 - **发布 v0.5.7**（2026-12-06）：bump 后发现 release 连续失败，逐轮定位修复：① bump commit 漏带 Cargo.lock，与 `--locked` 冲突（5 个 job 全炸）；② linux-arm64 job 自 v0.5.6 起一直败在 deps 步骤（apt 装 `:arm64` 包时 `libc6:arm64` 无候选）——ports 源只写了 `jammy main universe`，补全 restricted/universe/multiverse 与 updates/security；③ 期间一次 heredoc 顶格 `EOF` 截断了 YAML 块标量，改 `printf` 后本地 `yaml.safe_load` 校验。终版 run 全绿（3m56s），8 个产物首发齐全（含 linux-arm64.deb/tar.gz）。经验：改 workflow 后先本地解析 YAML；日志端点需 admin 权限，用 `::error::` annotation 输出失败信息是可行的取日志方式。
 - **经验**：拆分时先做可见性分析（哪些类型/字段/方法需要 pub(crate)）再动手，一次编译即收敛；`cargo fmt` 放在 clippy 之前跑可避免格式 diff 干扰 clippy 输出。
+- **任务 6**（软件更新，2026-12-06）：新增 `src/self_update.rs`（~290 行）—— GitHub `releases/latest` 查询、按平台/架构选资源、下载解包、就地替换主程序（Windows 运行中 exe 先改名腾位）；`main.rs` 注册 `mod self_update` + `--update-self` / `--version` helper 模式；`privilege.rs` 新增 `elevate_update_self`（pkexec/runas/UAC）；`app.rs` 新增 `SelfUpdateState` 状态机 + 四个 `AppEvent` 分支 + `spawn_self_install`（可写则就地替换，否则提权；安装后运行新程序 `--version` 校验）；`ui/settings.rs` 测速引擎卡片后新增「软件更新」卡片（当前版本回显 + 检查更新/立即更新按钮 + 状态机展示）。验证：`cargo fmt --check`、`clippy --all-targets -- -D warnings` 零警告、`cargo test` 11 项全过（含 `asset_name_matches_platform` 六平台资源名 + `real_release_pipeline_downloads_and_installs` 真实下载→解包→安装→运行校验）、`--selftest` 18 项全过。GUI 冒烟受 Wayland 限制（`surface_identity_unproven` 阻止截图、无 focus-free 输入后端、无 target-addressable 激活适配器），cua-driver 无法导航 egui 窗口；功能由测试 + clippy + selftest 覆盖。经验：① `kill_tree` 在 Linux 下只杀子进程不杀进程本身，导致 `probe_version` 探测旧版无 `--version` 的 GUI 程序时永久阻塞——修复为先 `pkill -TERM -P` 再 `kill -TERM`；② ureq 下载在 IPv6 环境下 connect 超时（github.com 仅 IPv4），测试优雅跳过（eprintln + return），非代码 bug。

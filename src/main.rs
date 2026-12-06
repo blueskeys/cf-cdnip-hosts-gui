@@ -1,7 +1,7 @@
 //! cf-hosts-gui 入口:四种模式
 //!   GUI(默认)/ `--auto` 无头定时模式 / `--write-hosts` 提权 helper / `--selftest` 自检
-//! 另有 `--gen-icons <dir>` 生成 hicolor PNG 图标、`--update-cfst` 引擎更新提权 helper
-//! (均不启动 GUI)。
+//! 另有 `--gen-icons <dir>` 生成 hicolor PNG 图标、`--update-cfst` 引擎更新提权 helper、
+//! `--update-self` 软件自身更新提权 helper、`--version` 打印版本号(均不启动 GUI)。
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -14,6 +14,7 @@ mod icons;
 mod logger;
 mod privilege;
 mod scheduler;
+mod self_update;
 mod selftest;
 mod speedtest;
 mod theme;
@@ -31,9 +32,14 @@ fn main() {
     match args.get(1).map(String::as_str).unwrap_or("") {
         "--write-hosts" => helper_with_outcome(args.get(2), helper_write_hosts),
         "--update-cfst" => update_cfst_helper(args.get(2), args.get(3)),
+        "--update-self" => update_self_helper(args.get(2), args.get(3)),
         "--auto" => run_auto(),
         "--selftest" => selftest::run(),
         "--gen-icons" => gen_icons(args.get(2)),
+        "--version" => {
+            println!("cf-hosts-gui {}", env!("CARGO_PKG_VERSION"));
+            std::process::exit(0);
+        }
         _ => app::run_gui(),
     }
 }
@@ -240,6 +246,29 @@ fn update_cfst_helper(src: Option<&String>, target: Option<&String>) {
     match cfst_update::install_from(Path::new(src), Path::new(target)) {
         Ok(()) => {
             println!("[helper] OK 引擎已安装到 {target}");
+            std::process::exit(0);
+        }
+        Err(e) => {
+            eprintln!("[helper] FAIL {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// `--update-self <解包目录> <目标目录>`:把新主程序安装到目标目录(替换运行中的 exe)。
+/// 由 privilege::elevate_update_self 提权拉起(pkexec/runas),仅打印结果并退出。
+fn update_self_helper(src: Option<&String>, target: Option<&String>) {
+    let (Some(src), Some(target)) = (src, target) else {
+        eprintln!("用法: cf-hosts-gui --update-self <解包目录> <目标目录>");
+        std::process::exit(2);
+    };
+    if !privilege::is_elevated() {
+        eprintln!("[helper] 未以管理员/root 运行");
+        std::process::exit(4);
+    }
+    match self_update::install_from(Path::new(src), Path::new(target)) {
+        Ok(()) => {
+            println!("[helper] OK 软件已更新到 {target}");
             std::process::exit(0);
         }
         Err(e) => {

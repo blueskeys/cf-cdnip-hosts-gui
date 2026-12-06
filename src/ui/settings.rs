@@ -1,6 +1,6 @@
-//! 设置页(测速引擎 / 测速参数 / Cloudflare DNS / 自动更新 / 窗口与托盘)
+//! 设置页(测速引擎 / 软件更新 / 测速参数 / Cloudflare DNS / 自动更新 / 窗口与托盘)
 
-use crate::app::{Act, CfApp, CfRecordView, EngineState};
+use crate::app::{Act, CfApp, CfRecordView, EngineState, SelfUpdateState};
 use crate::scheduler::parse_local_dt;
 use crate::theme::pal;
 use crate::ui::widgets::{
@@ -173,6 +173,124 @@ impl CfApp {
                     "「检查更新」查询 cfst 官方 GitHub Release;「立即更新」下载官方归档并整体替换\
                      本机的 cfst 与 ip.txt(测速路径指向的文件)。安装到系统目录(如 deb 的 /usr/share)\
                      时{elev};更新期间不能测速。",
+                ))
+                .small()
+                .color(p.muted_fg),
+            );
+        });
+        ui.add_space(8.0);
+
+        card(ui, |ui| {
+            ui.label(RichText::new("软件更新").strong());
+            ui.add_space(4.0);
+            egui::Grid::new("st_self")
+                .num_columns(2)
+                .spacing([12.0, 8.0])
+                .show(ui, |ui| {
+                    ui.label("当前版本:");
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
+                                .monospace()
+                                .strong(),
+                        );
+                        ui.add_space(10.0);
+                        let can_check = self.busy.is_none()
+                            && matches!(
+                                self.self_state,
+                                SelfUpdateState::Idle
+                                    | SelfUpdateState::UpToDate(_)
+                                    | SelfUpdateState::Available(_)
+                                    | SelfUpdateState::Failed(_)
+                                    | SelfUpdateState::Done(_)
+                            );
+                        if styled_button(
+                            ui,
+                            "检查更新",
+                            None,
+                            BtnStyle::Ghost,
+                            BtnSize::Normal,
+                            can_check,
+                            "查询 GitHub 上本程序的最新版本",
+                        )
+                        .clicked()
+                        {
+                            acts.push(Act::SelfCheck);
+                        }
+                    });
+                    ui.end_row();
+
+                    if !matches!(self.self_state, SelfUpdateState::Idle) {
+                        ui.label("更新状态:");
+                        ui.horizontal(|ui| {
+                            match self.self_state.clone() {
+                                SelfUpdateState::Idle => {}
+                                SelfUpdateState::Checking => {
+                                    ui.spinner();
+                                    ui.label(RichText::new("查询 GitHub…").weak());
+                                }
+                                SelfUpdateState::UpToDate(tag) => {
+                                    ui.label(RichText::new(format!("已是最新({tag})")).color(p.ok));
+                                }
+                                SelfUpdateState::Available(rel) => {
+                                    ui.label(
+                                        RichText::new(format!("可更新 → {}", rel.tag)).color(p.warn),
+                                    );
+                                    ui.add_space(6.0);
+                                    if styled_button(
+                                        ui,
+                                        "立即更新",
+                                        None,
+                                        BtnStyle::Primary,
+                                        BtnSize::Normal,
+                                        self.busy.is_none(),
+                                        "下载发布包并替换本程序(系统目录会弹授权框,重启后生效)",
+                                    )
+                                    .clicked()
+                                    {
+                                        acts.push(Act::SelfUpdate);
+                                    }
+                                }
+                                SelfUpdateState::Downloading { got, total } => {
+                                    let frac = if total > 0 {
+                                        got as f32 / total as f32
+                                    } else {
+                                        0.0
+                                    };
+                                    ui.add(
+                                        egui::ProgressBar::new(frac)
+                                            .show_percentage()
+                                            .text(format!("{:.1} MB", got as f64 / 1048576.0))
+                                            .desired_width(300.0),
+                                    );
+                                }
+                                SelfUpdateState::Installing => {
+                                    ui.spinner();
+                                    ui.label(
+                                        RichText::new("安装中…(需要授权时会弹出系统密码框)").weak(),
+                                    );
+                                }
+                                SelfUpdateState::Failed(e) => {
+                                    let msg: String = e.chars().take(60).collect();
+                                    ui.label(RichText::new(msg).color(p.err));
+                                }
+                                SelfUpdateState::Done(m) => {
+                                    ui.label(RichText::new(m).color(p.ok));
+                                }
+                            }
+                        });
+                        ui.end_row();
+                    }
+                });
+            ui.add_space(4.0);
+            let elev = elev_note()
+                .trim_start_matches('(')
+                .trim_end_matches(')');
+            ui.label(
+                RichText::new(format!(
+                    "「检查更新」查询本程序 GitHub Release;「立即更新」下载发布包并替换本机主程序\
+                     (重启后生效)。安装到系统目录(如 Program Files / /usr/bin)时{elev};\
+                     更新期间不能测速。",
                 ))
                 .small()
                 .color(p.muted_fg),

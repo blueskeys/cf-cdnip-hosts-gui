@@ -44,6 +44,14 @@ pub(crate) enum AppEvent {
     EnginePackaged(Result<std::path::PathBuf, String>),
     /// 引擎安装(含按需提权)完成;Ok = 新版本号
     EngineInstalled(Result<String, String>),
+    /// GitHub 上本程序最新版本查询完成
+    SelfChecked(Result<crate::cfst_update::RemoteRelease, String>),
+    /// 软件更新包下载进度(got, total;total 未知 = 0)
+    SelfProgress(u64, u64),
+    /// 软件更新包下载解包完成(Ok = (解包目录, 期望版本号))
+    SelfPackaged(Result<(std::path::PathBuf, String), String>),
+    /// 软件自身安装(含按需提权)完成;Ok = 新版本号
+    SelfInstalled(Result<String, String>),
     /// 定时自动链路完成(测速/写 hosts/发布 DNS 可能部分缺席):
     /// 链路线程已写日志并持久化 cfg,UI 在下一帧同步结果与状态
     /// (窗口隐藏期间 egui 停帧,同步顺延到窗口恢复后的第一帧)
@@ -83,6 +91,29 @@ pub(crate) enum EngineState {
     Done(String),
 }
 
+/// 设置页「软件更新」的状态机(与 EngineState 同构,目标是本程序自身)
+#[derive(Clone)]
+pub(crate) enum SelfUpdateState {
+    /// 初始(尚未检查)
+    Idle,
+    Checking,
+    /// 已是最新(附 tag)
+    UpToDate(String),
+    /// 有新版本可更新
+    Available(crate::cfst_update::RemoteRelease),
+    /// 下载中(已收到字节 / 总字节,未知 = 0)
+    Downloading {
+        got: u64,
+        total: u64,
+    },
+    /// 安装中(可能等待用户在授权框输入密码)
+    Installing,
+    /// 检查/更新失败信息
+    Failed(String),
+    /// 更新成功信息(附提示文案)
+    Done(String),
+}
+
 /// 设置页「当前记录」行的展示状态
 pub(crate) enum CfRecordView {
     /// 未查询过(启动初始态)
@@ -117,6 +148,10 @@ pub(crate) enum Act {
     EngineCheck,
     /// 设置页「测速引擎」:下载并安装最新版
     EngineUpdate,
+    /// 设置页「软件更新」:查询 GitHub 上本程序最新版本
+    SelfCheck,
+    /// 设置页「软件更新」:下载并安装最新版(替换运行中的主程序)
+    SelfUpdate,
     ToggleTheme,
 }
 
@@ -191,6 +226,8 @@ pub struct CfApp {
     pub(crate) engine_ver: Option<String>,
     /// 「测速引擎更新」状态机
     pub(crate) engine_state: EngineState,
+    /// 「软件更新」状态机
+    pub(crate) self_state: SelfUpdateState,
 }
 
 impl CfApp {
@@ -273,6 +310,7 @@ impl CfApp {
             prog: None,
             engine_ver: None,
             engine_state: EngineState::Idle,
+            self_state: SelfUpdateState::Idle,
         };
         app.refresh_hosts_status();
         app.log.info("CF Hosts GUI 启动");
@@ -512,6 +550,60 @@ impl CfApp {
                         }
                     }
                 }
+                AppEvent::SelfChecked(r) => match r {
+                    Ok(rel) => {
+                        let local = env!("CARGO_PKG_VERSION");
+                        if crate::cfst_update::version_cmp(local, &rel.version)
+                            == std::cmp::Ordering::Less
+                        {
+                            self.log.info(format!(
+                                "软件有新版本:v{local} → {}({})",
+                                rel.tag, rel.asset_name
+                            ));
+                            self.self_state = SelfUpdateState::Available(rel);
+                        } else {
+                            self.log.info(format!("软件已是最新({})", rel.tag));
+                            self.self_state = SelfUpdateState::UpToDate(rel.tag);
+                        }
+                    }
+                    Err(e) => {
+                        self.log.error(format!("检查软件更新失败: {e}"));
+                        self.self_state = SelfUpdateState::Failed(e);
+                    }
+                },
+                AppEvent::SelfProgress(got, total) => {
+                    if let SelfUpdateState::Downloading { got: g, total: t } = &mut self.self_state
+                    {
+                        *g = got;
+                        *t = total;
+                    }
+                }
+                AppEvent::SelfPackaged(r) => match r {
+                    Ok((src, ver)) => {
+                        self.self_state = SelfUpdateState::Installing;
+                        self.spawn_self_install(src, ver, ctx);
+                    }
+                    Err(e) => {
+                        self.busy_end();
+                        self.log.error(format!("下载软件更新失败: {e}"));
+                        self.self_state = SelfUpdateState::Failed(e);
+                    }
+                },
+                AppEvent::SelfInstalled(r) => {
+                    self.busy_end();
+                    match r {
+                        Ok(ver) => {
+                            let msg = format!("✓ 软件已更新到 v{ver},重启后生效");
+                            self.log.info(&msg);
+                            self.self_state = SelfUpdateState::Done(msg);
+                            self.status_msg = format!("软件已更新到 v{ver},重启程序后生效");
+                        }
+                        Err(e) => {
+                            self.log.error(format!("软件更新失败: {e}"));
+                            self.self_state = SelfUpdateState::Failed(e);
+                        }
+                    }
+                }
                 AppEvent::AutoDone {
                     results,
                     write,
@@ -617,6 +709,50 @@ impl CfApp {
                 let _ = std::fs::remove_dir_all(tmp);
             }
             let _ = tx.send(AppEvent::EngineInstalled(result));
+            ectx.request_repaint();
+        });
+    }
+
+    /// 安装刚下载解包好的新主程序(后台线程):目标目录可直接写时就地替换,
+    /// 否则提权 helper(pkexec/UAC);完成后运行新程序的 `--version` 做安装校验
+    /// (旧版发布包尚无 --version 时 probe 返回 None,回退用期望版本号)。
+    fn spawn_self_install(
+        &mut self,
+        src: std::path::PathBuf,
+        expect_ver: String,
+        ctx: &egui::Context,
+    ) {
+        let Some(exe) = std::env::current_exe().ok() else {
+            self.busy_end();
+            self.self_state = SelfUpdateState::Failed("无法定位主程序路径".into());
+            return;
+        };
+        let Some(target_dir) = exe.parent().map(|d| d.to_path_buf()) else {
+            self.busy_end();
+            self.self_state = SelfUpdateState::Failed("主程序路径异常,无法确定安装目录".into());
+            return;
+        };
+        let tx = self.tx.clone();
+        let ectx = ctx.clone();
+        std::thread::spawn(move || {
+            let run = || -> Result<String, String> {
+                if crate::cfst_update::dir_writable(&target_dir) {
+                    crate::self_update::install_from(&src, &target_dir)?;
+                } else {
+                    crate::privilege::elevate_update_self(&src, &target_dir)?;
+                }
+                // 安装后运行新程序探测版本校验(看门狗兜底,不会阻塞)
+                let new_exe = target_dir.join(crate::self_update::exe_name());
+                match crate::self_update::probe_version(&new_exe) {
+                    Some(ver) => Ok(ver),
+                    None => Ok(expect_ver),
+                }
+            };
+            let result = run();
+            if let Some(tmp) = src.parent() {
+                let _ = std::fs::remove_dir_all(tmp);
+            }
+            let _ = tx.send(AppEvent::SelfInstalled(result));
             ectx.request_repaint();
         });
     }
@@ -916,6 +1052,44 @@ impl CfApp {
                     };
                     let r = crate::cfst_update::fetch_package(&rel, &mut prog);
                     let _ = tx.send(AppEvent::EnginePackaged(r));
+                    ectx.request_repaint();
+                });
+            }
+            Act::SelfCheck => {
+                if self.busy_blocked() {
+                    return;
+                }
+                self.self_state = SelfUpdateState::Checking;
+                self.log.info("检查软件更新…");
+                let tx = self.tx.clone();
+                let ectx = ctx.clone();
+                std::thread::spawn(move || {
+                    let r = crate::self_update::latest_release();
+                    let _ = tx.send(AppEvent::SelfChecked(r));
+                    ectx.request_repaint();
+                });
+            }
+            Act::SelfUpdate => {
+                if self.busy_blocked() {
+                    return;
+                }
+                let SelfUpdateState::Available(rel) = self.self_state.clone() else {
+                    return;
+                };
+                self.busy_start("更新软件");
+                self.self_state = SelfUpdateState::Downloading { got: 0, total: 0 };
+                self.log
+                    .info(format!("下载软件更新 {}({})…", rel.tag, rel.asset_name));
+                let tx = self.tx.clone();
+                let ectx = ctx.clone();
+                std::thread::spawn(move || {
+                    let mut prog = |got: u64, total: u64| {
+                        let _ = tx.send(AppEvent::SelfProgress(got, total));
+                        ectx.request_repaint();
+                    };
+                    let r = crate::self_update::fetch_package(&rel, &mut prog)
+                        .map(|src| (src, rel.version.clone()));
+                    let _ = tx.send(AppEvent::SelfPackaged(r));
                     ectx.request_repaint();
                 });
             }

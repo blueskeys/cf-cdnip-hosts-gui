@@ -122,6 +122,37 @@ fn finish_status(status: std::process::ExitStatus) -> Result<(), String> {
     }
 }
 
+/// 提权安装新主程序(阻塞直至 helper 退出):Linux 优先 pkexec,无 pkexec 回退 runas;
+/// Windows 走 runas(UAC 弹窗)。helper 实际动作见 main::update_self_helper
+/// (`--update-self <解包目录> <目标目录>`)。
+pub fn elevate_update_self(src_dir: &Path, target_dir: &Path) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("获取自身路径失败: {e}"))?;
+    #[cfg(not(windows))]
+    if has_prog("pkexec") {
+        let status = std::process::Command::new("pkexec")
+            .arg(&exe)
+            .arg("--update-self")
+            .arg(src_dir)
+            .arg(target_dir)
+            .status()
+            .map_err(|e| format!("pkexec 启动失败: {e}"))?;
+        return finish_status(status);
+    }
+    let status = runas::Command::new(&exe)
+        .arg("--update-self")
+        .arg(src_dir)
+        .arg(target_dir)
+        .status()
+        .map_err(|e| {
+            if e.raw_os_error() == Some(1223) {
+                "已取消授权".to_string()
+            } else {
+                format!("提权启动失败: {e}(GUI 下 sudo 无终端输密码,需 pkexec 或已缓存凭据)")
+            }
+        })?;
+    finish_status(status)
+}
+
 /// PATH 中是否存在可执行文件(避免为此引入 which 依赖)
 #[cfg(not(windows))]
 fn has_prog(name: &str) -> bool {

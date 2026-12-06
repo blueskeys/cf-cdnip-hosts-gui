@@ -390,8 +390,16 @@ pub(crate) fn kill_tree(pid: u32) {
 
 #[cfg(not(windows))]
 pub(crate) fn kill_tree(pid: u32) {
+    // 先杀子进程树,再杀进程本身(与 Windows taskkill /T 语义对齐)。
+    // 只杀子进程的话,运行中的 GUI 进程仍持有 stdout,看门狗杀不掉它,
+    // 调用方的 read 会永久阻塞(probe_version 探测旧版无 --version 的 GUI 程序时必现)。
     let _ = Command::new("pkill")
         .args(["-TERM", "-P", &pid.to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    let _ = Command::new("kill")
+        .args(["-TERM", &pid.to_string()])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn();
