@@ -62,10 +62,14 @@ jobs:
             # arm64 索引而 404(update 退出码 100)
             sudo dpkg --add-architecture arm64
             sudo sed -i 's|^deb |deb [arch=amd64] |; s|^deb-src |deb-src [arch=amd64] |' /etc/apt/sources.list
-            echo "deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports jammy main universe" | sudo tee /etc/apt/sources.list.d/arm64-ports.list
+            cat <<'EOF' | sudo tee /etc/apt/sources.list.d/arm64-ports.list >/dev/null
+deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports jammy main restricted universe multiverse
+deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports jammy-updates main restricted universe multiverse
+deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports jammy-security main restricted universe multiverse
+EOF
           fi
           # 失败时把 apt 输出尾部写进 annotation(日志端点要 admin 权限,annotation 可读)
-          out=$(sudo apt-get update 2>&1) || { echo "::error::apt update: $(printf '%s' "$out" | tail -4 | tr '\n' ' ')"; exit 1; }
+          out=$(sudo apt-get update 2>&1) || { echo "::error::apt update: $(printf '%s' "$out" | tail -8 | tr '\n' ' ')"; exit 1; }
 
       - name: Install Linux build deps (apt install)
         if: runner.os == 'Linux'
@@ -75,7 +79,7 @@ jobs:
           else
             pkgs="libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev"
           fi
-          out=$(sudo apt-get install -y $pkgs 2>&1) || { echo "::error::apt install: $(printf '%s' "$out" | tail -6 | tr '\n' ' ')"; exit 1; }
+          out=$(sudo apt-get install -y $pkgs 2>&1) || { echo "::error::apt install: $(printf '%s' "$out" | tail -20 | tr '\n' ' ')"; exit 1; }
 
       - uses: Swatinem/rust-cache@v2 # 缓存 ~/.cargo 与 target,二次构建快数倍
         with:
