@@ -219,12 +219,21 @@ jobs:
             ${{ matrix.artifact }}.tar.gz
             cf-hosts-gui-linux-*.deb
 
-      # ---- 推 tag 时创建 Release 并挂上所有平台的包 ----
+  # ---- 推 tag 时统一创建 Release(只创建一次,避免每个矩阵 job 各调一次
+  # action-gh-release 导致自动生成的 changelog 被重复追加 N 次)----
+  publish:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
       - uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/')
         with:
           files: |
-            ${{ matrix.artifact }}.zip
-            ${{ matrix.artifact }}.tar.gz
-            cf-hosts-gui-linux-*.deb
+            dist/*.zip
+            dist/*.tar.gz
+            dist/*.deb
           generate_release_notes: true
